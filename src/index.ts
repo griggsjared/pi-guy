@@ -1,6 +1,7 @@
 import type { ExtensionAPI, ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import agentsLocal from "./agents-local/index.ts";
 import askUser from "./ask-user/index.ts";
+import backlog from "./backlog/index.ts";
 import btw from "./btw/index.ts";
 import context from "./context/index.ts";
 import githubPr from "./github-pr/index.ts";
@@ -17,6 +18,7 @@ const factories: Record<string, ExtensionFactory> = {
   statusline,
   "agents-local": agentsLocal,
   "ask-user": askUser,
+  backlog,
   btw,
   context,
   "github-pr": githubPr,
