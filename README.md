@@ -49,6 +49,19 @@ Ask Pi: “Read the unresolved feedback and failing checks on PR #42.”
 
 Ask Pi: “Ask me which approach to use before implementing it.”
 
+### Backlog
+
+`backlog` keeps a list of out-of-scope problems and follow-ups for each working folder. The agent suggests items in its reply and adds, edits, or removes them only after you agree. Lists live in Pi's agent folder, so nothing is written to the project.
+
+Ask Pi: “Add that to the backlog for starbase.”
+
+```text
+/backlog                 Edit this folder's list
+/backlog add <text>      Add an item
+/backlog <path>          Edit another folder's list
+/backlog all             Pick from every folder with a list
+```
+
 ### Header
 
 Shows the package version, context files, and loaded extensions. Appears automatically in interactive sessions.
@@ -87,7 +100,7 @@ Prefer focused tests for the files changed in this session.
 
 ## Settings
 
-Pi Guy reads `pi-guy.json` from Pi's agent folder, usually `~/.pi/agent/pi-guy.json`. Each feature has a section named after its folder in `src/`: `agents-local`, `ask-user`, `btw`, `context`, `github-pr`, `header`, `provider-usage`, `statusline`, `subagents`, `web-search`, and `working-indicator`.
+Pi Guy reads `pi-guy.json` from Pi's agent folder, usually `~/.pi/agent/pi-guy.json`. Each feature has a section named after its folder in `src/`: `agents-local`, `ask-user`, `backlog`, `btw`, `context`, `github-pr`, `header`, `provider-usage`, `statusline`, `subagents`, `web-search`, and `working-indicator`.
 
 Turn a feature off by setting `enabled` to `false` in its section. Changes apply the next time Pi starts or reloads.
 

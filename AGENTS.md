@@ -10,6 +10,7 @@ Each folder under `src/` except `lib/` is one feature. `tests/` mirrors `src/`.
 | ------------------- | ------------------------------------------------------------------ |
 | `agents-local`      | Loads `AGENTS.local.md` files into the context.                    |
 | `ask-user`          | The `ask_user` tool and its picker.                                |
+| `backlog`           | The `backlog` tool and `/backlog` command, one list per folder.    |
 | `btw`               | The `/btw` side-question command.                                  |
 | `context`           | The `/context` usage breakdown.                                    |
 | `github-pr`         | The `github_pr` tool.                                              |
