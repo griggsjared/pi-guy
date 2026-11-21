@@ -427,7 +427,7 @@ test("a single job launches, displays and delivers its result", async (t) => {
     { triggerTurn: boolean; deliverAs: string },
   ];
   assert.equal(message.customType, "subagents");
-  assert.equal(message.content, `${"x".repeat(20000)}\n…`);
+  assert.equal(message.content, `Subagent #1 scout completed: t\n\n${"x".repeat(20000)}\n…`);
   assert.equal(message.details.status, "completed");
   assert.equal(message.details.icon, "✓");
   assert.equal(message.details.jobId, 1);
@@ -436,7 +436,9 @@ test("a single job launches, displays and delivers its result", async (t) => {
   assert.equal(message.details.thinkingLevel, "high");
   assert.equal(message.display, false);
   assert.deepEqual(options, { triggerTurn: true, deliverAs: "steer" });
-  assert.deepEqual(appendEntry.calls, [["subagents", { content: message.content, details: message.details }]]);
+  assert.deepEqual(appendEntry.calls, [
+    ["subagents", { content: `${"x".repeat(20000)}\n…`, details: message.details }],
+  ]);
 });
 
 test("an active parent holds results until agent_settled", async (t) => {
@@ -640,7 +642,7 @@ test("a finished job resumes its saved conversation and delivers a new result", 
   second.finish(0);
   await waitFor(() => sendMessage.calls.length === 2);
   const [message] = sendMessage.calls[1] as [{ content: string; details: { jobId: number; status: string } }];
-  assert.equal(message.content, "all done");
+  assert.equal(message.content, "Subagent #1 scout completed: t\n\nall done");
   assert.deepEqual([message.details.jobId, message.details.status], [1, "completed"]);
   assert.equal(registry.get(1)?.usage.turns, 2);
 });
@@ -855,8 +857,8 @@ test("registry cancellation reason wins over child completion", async (t) => {
   assert.equal(message.details.status, "cancelled");
   assert.equal(message.details.icon, "⊘");
   assert.equal(message.details.cancellationReason, "manual");
-  assert.match(message.content, /Cancelled \(manual\)/);
-  assert.deepEqual(appendEntry.calls, [["subagents", { content: message.content, details: message.details }]]);
+  assert.match(message.content, /^Subagent #1 scout cancelled: .*\n\nCancelled \(manual\)/);
+  assert.deepEqual(appendEntry.calls, [["subagents", { content: "Cancelled (manual).", details: message.details }]]);
 });
 
 test("setup cancellation reports cancellation instead of failure", async () => {
@@ -976,7 +978,10 @@ test("every parallel launch failure reports its own job and clears the batch", a
   );
   assert.deepEqual(
     messages.map((message) => message.content),
-    ["subagent launch scout · one: spawn failed", "subagent launch scout · two: spawn failed"],
+    [
+      "Subagent #1 scout failed: one\n\nsubagent launch scout · one: spawn failed",
+      "Subagent #2 scout failed: two\n\nsubagent launch scout · two: spawn failed",
+    ],
   );
   assert.deepEqual(registry.pendingCompleted(), []);
 });

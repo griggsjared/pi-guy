@@ -446,7 +446,7 @@ export function createStatusTool(deps: {
     description:
       "List running and recently finished subagents, or pass jobId to inspect one job: its details plus recent events.",
     promptGuidelines: [
-      "Use subagent_status with a jobId to inspect a job. Pass nextCursor as since to get only new events and a short header (state, elapsed, questions, progress, active steps). Results arrive automatically; do not poll for normal completion.",
+      "Use subagent_status with a jobId to inspect a job; pass nextCursor as since to get only new events.",
     ],
     parameters: StatusParams,
     outputSchema: StatusOutput,
@@ -708,8 +708,7 @@ export function createSendTool(deps: { registry: JobRegistry }): ToolDefinition<
     label: "Subagent Send",
     description: "Send a steering or follow-up message to a running subagent.",
     promptGuidelines: [
-      'Use subagent_send only for running jobs. deliverAs must be "steer" to adjust the current run or "followUp" to queue another child turn.',
-      "subagent_send does not answer ask_parent questions; use subagent_reply for those.",
+      'Use subagent_send only for running jobs: "steer" adjusts the current run, "followUp" queues another child turn. It does not answer questions; use subagent_reply.',
     ],
     parameters: SendParams,
     async execute(_toolCallId, params, _signal, _onUpdate, _ctx) {
@@ -844,7 +843,7 @@ export function createReplyTool(deps: { registry: JobRegistry }): ToolDefinition
     label: "Subagent Reply",
     description: "Answer one pending question from a running subagent.",
     promptGuidelines: [
-      "When a subagent question arrives, answer it with subagent_reply. If user direction is needed, call ask_user first and relay the answer.",
+      "Answer a subagent's question with subagent_reply. If the decision belongs to the user, call ask_user first and relay the answer.",
     ],
     parameters: ReplyParams,
     async execute(_toolCallId, params, _signal, _onUpdate, _ctx) {

@@ -36,6 +36,7 @@ const MAX_PARALLEL = 8;
 const DEFAULT_CONCURRENCY = 3;
 const MAX_QUESTION_SUMMARY_CHARS = 500;
 const MAX_RESULT_OUTPUT_CHARS = 20_000;
+const MAX_HEADING_TASK_CHARS = 80;
 const MAX_CALL_PREVIEW_TASKS = 8;
 const BUSY_REFRESH_INTERVAL_MS = 1_000;
 const SESSION_DIR_PREFIX = "subagent-session-";
@@ -223,7 +224,7 @@ function startTicker(tickers: Set<ReturnType<typeof setInterval>>, fn: () => voi
 
 function buildDescription(agents: AgentConfig[]): string {
   const introduction =
-    "Delegate work to specialized subagents. Returns job IDs immediately, not results; each result arrives later as a follow-up message, so end your turn when you have no independent work.";
+    "Delegate work to specialized subagents. Returns job IDs immediately, not results; each finished job starts your next turn automatically with its result, so end your turn when you have no independent work.";
   return agents.length > 0
     ? `${introduction} Available agents:\n${agents.map((agent) => `- ${agent.name}: ${agent.description || "no description"}`).join("\n")}`
     : `${introduction} Agents are discovered from the agents directory.`;
@@ -236,26 +237,13 @@ function buildGuidelines(agents: AgentConfig[]): string[] {
       : "Use the subagent tool with an available agent discovered from the agents directory.";
   return [
     agentGuidance,
-    "Launch results include job IDs; pass them to subagent_status, subagent_send, subagent_cancel, subagent_reply, and subagent_resume.",
-    "Use the reviewer agent only when the user explicitly asks for a code review, change review, audit, or independent verification. Never invoke it autonomously after implementation, before a commit, or based only on task size or perceived risk. Use test-runner for normal verification and scout for exploration.",
-    "When the user explicitly requests a broad review, use parallel read-only reviewers with separate lenses (for example lifecycle/races, API/UX, and tests/regressions) only when the scope justifies it; otherwise use one reviewer and synthesize its findings.",
-    "For tasks spanning multiple independent concerns or more than three files, split the work into parallel, non-overlapping subagent tasks; assign explicit file ownership and use an integration pass for shared APIs.",
-    "Keep tightly coupled edits in one worker; never have multiple workers edit the same files.",
-    "Delegate any investigation that will read more than about 5 files or 1,000 lines to the scout agent instead of reading them yourself; keep only its conclusion.",
-    "Delegate test runs to test-runner and log or build-output analysis to log-scanner by default.",
-    "Delegate independent side investigations, such as version comparisons or reproductions, to a subagent so they run while you continue other work.",
-    "Subagent jobs are always asynchronous: launch them, then end your turn or continue with independent work; results arrive as follow-up messages.",
-    "The subagent tool returns immediately; do not block or poll for normal completion.",
-    "After launching subagents, the parent does not need to keep working for the sake of working. It may end its turn and wait for their follow-up results; continue only when there is useful independent work, and never sleep or poll for results.",
-    "When related subagents are still running, acknowledge each result in one line and wait; report all findings together once the last arrives. Act on a result early only if it changes the plan, unblocks other work, or the user asked for incremental updates.",
-    "Use subagent_status without a jobId only when you need a snapshot of running or recent subagents; completion is automatic, so do not poll for it.",
-    "Use subagent_cancel with a jobId or all: true, or /subagent-cancel <id|all>, when running subagents are stalled or no longer needed; cancellation stops the selected jobs.",
-    "When a subagent asks a question, answer it with subagent_reply. Call ask_user first when the decision belongs to the user, then relay that answer to the child.",
-    "Use subagent_send to steer a running child or queue a follow-up. It cannot answer a pending ask_parent question; use subagent_reply for that.",
-    "subagent_send works only while a child is running. When a finished child's result is incomplete or wrong, use subagent_resume to continue its conversation with added context instead of launching a new subagent.",
-    "Give each subagent a clear, self-contained task. Keep tasks scoped so they finish quickly.",
-    "Pass a short display title for each task; it is used in results, the widget, and history.",
-    "For delegated research or exploration, act as the orchestrator: do not duplicate an async subagent's investigation. If you continue working while it runs, do only independent, non-overlapping work; otherwise end the turn and use its result when it arrives to decide the next step.",
+    "Delegate when the work would fill your context with output you only need a summary of: full test suites and check runs (test-runner), long build or log output (log-scanner), searches across unfamiliar parts of the codebase (scout), and independent side questions. Do quick lookups in known files and single focused test files yourself.",
+    "After launching, end your turn unless you have independent work. Each finished job starts your next turn automatically with its result, labelled with its job ID and agent; the user does not need to do anything, and you never need to sleep, poll, or check status to wait.",
+    "The child does not see this conversation. Name the files it should read first and state decisions already made, keep the task small enough to finish quickly, and pass a short title.",
+    "Split independent work into parallel tasks that touch separate files. Edits that share files or a shared API stay in one worker.",
+    "While related jobs are still running, acknowledge each result in one line and report together when the last arrives, unless a result changes the plan.",
+    "Do not repeat a running subagent's investigation yourself. If its result is incomplete or wrong, use subagent_resume instead of launching a new one.",
+    "Use the reviewer agent only when the user explicitly asks for a review, audit, or independent verification; for a broad review, run parallel reviewers with separate focuses. Use test-runner for normal verification.",
   ];
 }
 
@@ -286,8 +274,10 @@ class CompletionMailbox {
     const messages = this.pending.splice(0);
     for (const [index, message] of messages.entries()) {
       try {
+        const { jobId, agent, status, title, task } = message.details;
+        const heading = `Subagent ${jobId === undefined ? "" : `#${jobId} `}${agent} ${status}: ${shortLabel(normalizeTitle(title), normalizeTitle(task), MAX_HEADING_TASK_CHARS)}`;
         this.pi.sendMessage(
-          { customType: ENTRY_TYPE, ...message, display: false },
+          { customType: ENTRY_TYPE, ...message, content: `${heading}\n\n${message.content}`, display: false },
           { triggerTurn: index === messages.length - 1, deliverAs: "steer" },
         );
       } catch (err) {
