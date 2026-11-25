@@ -404,16 +404,16 @@ test("publishes Anthropic usage from response headers", async () => {
 
 test("does not expose OpenCode credentials through status or errors", async (t) => {
   const handlers = mountProviderUsage();
-  const originalWorkspace = process.env.OPENCODE_GO_WORKSPACE_ID;
-  const originalCookie = process.env.OPENCODE_GO_AUTH_COOKIE;
-  const secret = "cookie-that-must-not-leak";
-  process.env.OPENCODE_GO_WORKSPACE_ID = "wrk_test";
-  process.env.OPENCODE_GO_AUTH_COOKIE = secret;
+  const secret = "key-that-must-not-leak";
+  t.mock.method(fs, "readFile", async () => {
+    throw new Error("no OpenCode store");
+  });
   t.mock.method(globalThis, "fetch", async () => new Response("nope", { status: 503 }));
   const statuses: Array<string | undefined> = [];
   const context = {
     hasUI: true,
     model: { provider: "opencode-go" },
+    modelRegistry: { getProvider: () => undefined, getProviderAuth: async () => ({ auth: { apiKey: secret } }) },
     ui: {
       setStatus(_key: string, value: string | undefined) {
         statuses.push(value);
@@ -429,29 +429,25 @@ test("does not expose OpenCode credentials through status or errors", async (t) 
     );
   } finally {
     handlers.get("session_shutdown")?.at(-1)?.({ type: "session_shutdown" }, context);
-    if (originalWorkspace === undefined) delete process.env.OPENCODE_GO_WORKSPACE_ID;
-    else process.env.OPENCODE_GO_WORKSPACE_ID = originalWorkspace;
-    if (originalCookie === undefined) delete process.env.OPENCODE_GO_AUTH_COOKIE;
-    else process.env.OPENCODE_GO_AUTH_COOKIE = originalCookie;
   }
 });
 
 test("preserves cached usage when a refresh fails", async (t) => {
   const handlers = mountProviderUsage();
-  const originalWorkspace = process.env.OPENCODE_GO_WORKSPACE_ID;
-  const originalCookie = process.env.OPENCODE_GO_AUTH_COOKIE;
-  process.env.OPENCODE_GO_WORKSPACE_ID = "workspace";
-  process.env.OPENCODE_GO_AUTH_COOKIE = "secret";
+  t.mock.method(fs, "readFile", async () => {
+    throw new Error("no OpenCode store");
+  });
   let calls = 0;
   t.mock.method(globalThis, "fetch", async () =>
     ++calls === 1
-      ? new Response(`rollingUsage:{usagePercent:10,resetInSec:30}`)
+      ? new Response(JSON.stringify({ usage: { rolling: { percent: 10 } } }))
       : new Response("nope", { status: 503 }),
   );
   const statuses: Array<string | undefined> = [];
   const context = {
     hasUI: true,
     model: { provider: "opencode-go" },
+    modelRegistry: { getProvider: () => undefined, getProviderAuth: async () => ({ auth: { apiKey: "secret" } }) },
     ui: {
       setStatus(_key: string, value: string | undefined) {
         statuses.push(value);
@@ -470,10 +466,6 @@ test("preserves cached usage when a refresh fails", async (t) => {
     assert.equal(JSON.parse(statuses.at(-1)!).state, "ready");
   } finally {
     handlers.get("session_shutdown")?.at(-1)?.({}, context);
-    if (originalWorkspace === undefined) delete process.env.OPENCODE_GO_WORKSPACE_ID;
-    else process.env.OPENCODE_GO_WORKSPACE_ID = originalWorkspace;
-    if (originalCookie === undefined) delete process.env.OPENCODE_GO_AUTH_COOKIE;
-    else process.env.OPENCODE_GO_AUTH_COOKIE = originalCookie;
   }
 });
 
@@ -510,6 +502,9 @@ test("Codex requests use the fixed endpoint, redirect policy, and auth headers",
 test("same-provider selection aborts the old request", async (t) => {
   const handlers = mountProviderUsage();
   let aborted = false;
+  t.mock.method(fs, "readFile", async () => {
+    throw new Error("no OpenCode store");
+  });
   t.mock.method(
     globalThis,
     "fetch",
@@ -525,18 +520,20 @@ test("same-provider selection aborts the old request", async (t) => {
         );
       }),
   );
-  const context = { hasUI: true, model: { provider: "opencode-go" }, ui: { setStatus() {} } };
-  process.env.OPENCODE_GO_WORKSPACE_ID = "workspace";
-  process.env.OPENCODE_GO_AUTH_COOKIE = "secret";
+  const context = {
+    hasUI: true,
+    model: { provider: "opencode-go" },
+    modelRegistry: { getProvider: () => undefined, getProviderAuth: async () => ({ auth: { apiKey: "secret" } }) },
+    ui: { setStatus() {} },
+  };
   try {
     handlers.get("session_start")?.at(-1)?.({}, context);
+    await flush();
     handlers.get("model_select")?.at(-1)?.({ model: context.model }, context);
     await flush();
     assert.equal(aborted, true);
   } finally {
     handlers.get("session_shutdown")?.at(-1)?.({}, context);
-    delete process.env.OPENCODE_GO_WORKSPACE_ID;
-    delete process.env.OPENCODE_GO_AUTH_COOKIE;
   }
 });
 
@@ -544,10 +541,9 @@ test("ignores a stale OpenCode response after switching providers", async (t) =>
   const handlers = mountProviderUsage();
 
   let resolveFetch: ((response: Response) => void) | undefined;
-  const originalWorkspace = process.env.OPENCODE_GO_WORKSPACE_ID;
-  const originalCookie = process.env.OPENCODE_GO_AUTH_COOKIE;
-  process.env.OPENCODE_GO_WORKSPACE_ID = "wrk_test";
-  process.env.OPENCODE_GO_AUTH_COOKIE = "secret";
+  t.mock.method(fs, "readFile", async () => {
+    throw new Error("no OpenCode store");
+  });
   t.mock.method(
     globalThis,
     "fetch",
@@ -561,6 +557,7 @@ test("ignores a stale OpenCode response after switching providers", async (t) =>
   const context = {
     hasUI: true,
     model: { provider: "opencode-go" },
+    modelRegistry: { getProvider: () => undefined, getProviderAuth: async () => ({ auth: { apiKey: "secret" } }) },
     ui: {
       setStatus(_key: string, value: string | undefined) {
         statuses.push(value);
@@ -569,17 +566,14 @@ test("ignores a stale OpenCode response after switching providers", async (t) =>
   };
   try {
     handlers.get("session_start")?.at(-1)?.({ type: "session_start" }, context);
+    await flush();
     context.model = { provider: "google" };
     handlers.get("model_select")?.at(-1)?.({ model: context.model }, context);
-    resolveFetch?.(new Response(`rollingUsage:{usagePercent:10,resetInSec:30}`));
+    resolveFetch?.(new Response(JSON.stringify({ usage: { rolling: { percent: 10 } } })));
     await flush();
     assert.equal(statuses.at(-1), undefined);
   } finally {
     handlers.get("session_shutdown")?.at(-1)?.({ type: "session_shutdown" }, context);
-    if (originalWorkspace === undefined) delete process.env.OPENCODE_GO_WORKSPACE_ID;
-    else process.env.OPENCODE_GO_WORKSPACE_ID = originalWorkspace;
-    if (originalCookie === undefined) delete process.env.OPENCODE_GO_AUTH_COOKIE;
-    else process.env.OPENCODE_GO_AUTH_COOKIE = originalCookie;
   }
 });
 

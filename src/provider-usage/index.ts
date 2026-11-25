@@ -60,7 +60,7 @@ const USAGE_ADAPTERS: Record<UsageProvider, UsageAdapter> = {
     load: fetchClaudeCodeUsage,
   },
   [CODEX_PROVIDER]: { cacheTtlMs: CODEX_CACHE_TTL_MS, load: fetchCodexUsage },
-  [OPENCODE_PROVIDER]: { cacheTtlMs: OPENCODE_CACHE_TTL_MS, load: (_ctx, signal) => fetchOpencodeUsage(signal) },
+  [OPENCODE_PROVIDER]: { cacheTtlMs: OPENCODE_CACHE_TTL_MS, load: fetchOpencodeUsage },
   [DEEPSEEK_PROVIDER]: { cacheTtlMs: DEEPSEEK_CACHE_TTL_MS, load: fetchDeepseekUsage },
 };
 
