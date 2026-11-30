@@ -3,7 +3,11 @@ import statusline from "../../src/statusline/index.ts";
 import { captureHandlers } from "../helpers/pi.ts";
 import { fakeTheme } from "../helpers/theme.ts";
 
-export function mountFooter(context: any, statuses: Map<string, string>) {
+export function mountFooter(
+  context: any,
+  statuses: Map<string, string>,
+  tui = { invalidate() {}, requestRender() {} },
+) {
   const { handlers, on } = captureHandlers();
   let footer: any;
   context.ui = {
@@ -13,5 +17,5 @@ export function mountFooter(context: any, statuses: Map<string, string>) {
   };
   statusline({ on } as unknown as ExtensionAPI);
   handlers.get("session_start")?.[0]?.({}, context);
-  return footer({ invalidate() {} }, fakeTheme(), { getExtensionStatuses: () => statuses });
+  return footer(tui, fakeTheme(), { getExtensionStatuses: () => statuses });
 }

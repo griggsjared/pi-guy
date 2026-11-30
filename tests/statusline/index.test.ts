@@ -425,6 +425,48 @@ test("renders the subagent profile inline and reflects updates without duplicati
   }
 });
 
+test("collapses a blackhole marker inward only while one of its worker models is running, without its own status line", (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setInterval"], now: 0 });
+  const frames = /[◯○◌◎◉●]/;
+  const statuses = new Map<string, string>([
+    ["blackhole", "bh O█░░  X█░░  \x1b[32m✓\x1b[0m \x1b[90m[observer]\x1b[0m +3"],
+  ]);
+  const context = {
+    model: { name: "model", provider: "deepseek" },
+    thinkingLevel: "off",
+    getContextUsage: () => ({ tokens: 1000, contextWindow: 200000 }),
+  };
+  let rendered: any;
+  let renders = 0;
+  try {
+    rendered = mountFooter(context, statuses, { invalidate() {}, requestRender: () => renders++ });
+    const settled = rendered.render(120);
+    assert.match(settled[0], /^ model 1k\/200k/);
+    assert.doesNotMatch(settled[0], frames);
+    assert.deepEqual(settled.slice(1), []);
+    t.mock.timers.tick(160);
+    assert.equal(renders, 0);
+
+    statuses.set("blackhole", "bh O█░░  X█░░  \x1b[36m⠋\x1b[0m \x1b[36m[observer]\x1b[0m");
+    assert.match(rendered.render(120)[0], /^ model 1k\/200k ○/);
+    t.mock.timers.tick(160);
+    assert.equal(renders, 1);
+    assert.match(rendered.render(120)[0], /^ model 1k\/200k ◌/);
+    t.mock.timers.tick(160);
+    assert.equal(renders, 2);
+    assert.match(rendered.render(120)[0], /^ model 1k\/200k ◎/);
+
+    statuses.set("blackhole", "bh O█░░  X█░░  \x1b[32m✓\x1b[0m \x1b[90m[observer]\x1b[0m +3");
+    assert.doesNotMatch(rendered.render(120)[0], frames);
+
+    statuses.delete("blackhole");
+    assert.doesNotMatch(rendered.render(120)[0], frames);
+  } finally {
+    rendered?.dispose();
+    t.mock.timers.reset();
+  }
+});
+
 test("renders ANSI-themed footer within a narrow width and disposes its timer", () => {
   const { handlers, on } = captureHandlers();
   let footer: any;

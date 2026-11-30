@@ -1,4 +1,4 @@
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ThemeColor } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { formatTokens, roundTokens } from "../lib/format.ts";
 import { formatUsage, formatUsageBalance } from "../lib/usage-format.ts";
@@ -8,7 +8,20 @@ import type { UsageStatus } from "../lib/usage-status.ts";
 const MODES_STATUS_KEY = "modes";
 // Must match PROFILE_ENTRY_TYPE in src/subagents/constants.ts, which sets this status.
 const SUBAGENT_PROFILE_STATUS_KEY = "subagent-profile";
-const REDRAW_INTERVAL_MS = 60_000;
+const BLACKHOLE_STATUS_KEY = "blackhole";
+const USAGE_REDRAW_INTERVAL_MS = 60_000;
+const BLACKHOLE_FRAME_INTERVAL_MS = 160;
+// A muted ring that thickens and fills until it collapses into an accent core, then re-forms.
+const BLACKHOLE_FRAMES: ReadonlyArray<{ glyph: string; color: ThemeColor }> = [
+  { glyph: "◯", color: "muted" },
+  { glyph: "○", color: "muted" },
+  { glyph: "◌", color: "muted" },
+  { glyph: "◎", color: "accent" },
+  { glyph: "◉", color: "accent" },
+  { glyph: "●", color: "accent" },
+];
+// pi-blackhole spins a braille glyph in front of a worker still running and a ✓ in front of one that finished.
+const BLACKHOLE_RUNNING_PATTERN = /[\u2800-\u28FF]/;
 const CONTEXT_USAGE_ERROR_TOKENS = 200_000;
 const CONTEXT_USAGE_MILLIONS_FROM_TOKENS = 1_000_000;
 const CONTEXT_USAGE_THOUSANDS_DECIMALS = 0;
@@ -18,15 +31,24 @@ export function decodeFooterUsageStatus(value: string | undefined): UsageStatus 
   return value ? decodeUsageStatus(value) : undefined;
 }
 
+function isBlackholeRunning(status: string | undefined): boolean {
+  return status !== undefined && BLACKHOLE_RUNNING_PATTERN.test(status);
+}
+
 // Closely follows Claude Code's statusline: one main line with terse markers
 // such as s: and b:, and provider usage on the right.
 export default function (pi: ExtensionAPI) {
   pi.on("session_start", (_event, ctx) => {
     ctx.ui.setFooter((tui, theme, footerData) => {
-      const redrawTimer = setInterval(() => tui.invalidate(), REDRAW_INTERVAL_MS);
+      let blackholeRunning = false;
+      const usageRedrawTimer = setInterval(() => tui.invalidate(), USAGE_REDRAW_INTERVAL_MS);
+      const blackholeTimer = setInterval(() => {
+        if (blackholeRunning) tui.requestRender();
+      }, BLACKHOLE_FRAME_INTERVAL_MS);
       return {
         dispose() {
-          clearInterval(redrawTimer);
+          clearInterval(usageRedrawTimer);
+          clearInterval(blackholeTimer);
         },
         invalidate() {},
         render(width: number): string[] {
@@ -75,6 +97,14 @@ export default function (pi: ExtensionAPI) {
             line += ` ${theme.fg(shownTokens >= CONTEXT_USAGE_ERROR_TOKENS ? "error" : "borderAccent", `${used}/${total}`)}`;
           }
 
+          // pi-blackhole worker activity
+          blackholeRunning = isBlackholeRunning(statuses.get(BLACKHOLE_STATUS_KEY));
+          if (blackholeRunning) {
+            const frame =
+              BLACKHOLE_FRAMES[Math.floor(Date.now() / BLACKHOLE_FRAME_INTERVAL_MS) % BLACKHOLE_FRAMES.length]!;
+            line += theme.fg(frame.color, ` ${frame.glyph}`);
+          }
+
           const usage = decodeFooterUsageStatus(statuses.get(USAGE_STATUS_KEY));
           const usageReady = usage?.state === "ready" && usage.provider === model?.provider;
           const providerText = model?.provider ?? "";
@@ -103,7 +133,11 @@ export default function (pi: ExtensionAPI) {
 
           const rest = Array.from(statuses.entries())
             .filter(
-              ([key]) => key !== MODES_STATUS_KEY && key !== SUBAGENT_PROFILE_STATUS_KEY && key !== USAGE_STATUS_KEY,
+              ([key]) =>
+                key !== MODES_STATUS_KEY &&
+                key !== SUBAGENT_PROFILE_STATUS_KEY &&
+                key !== USAGE_STATUS_KEY &&
+                key !== BLACKHOLE_STATUS_KEY,
             )
             .sort(([a], [b]) => a.localeCompare(b))
             .map(([, text]) => text);
