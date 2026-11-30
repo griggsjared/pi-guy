@@ -55,7 +55,7 @@ Shows the package version, context files, and loaded extensions. Appears automat
 
 ### Status line
 
-Shows the model, context usage, cache hit rate, and available provider usage. Appears automatically below the editor.
+Shows the model, context usage, and available provider usage. Appears automatically below the editor.
 
 ### Working indicator
 

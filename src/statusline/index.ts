@@ -18,40 +18,10 @@ export function decodeFooterUsageStatus(value: string | undefined): UsageStatus 
   return value ? decodeUsageStatus(value) : undefined;
 }
 
-function calculateFooterCacheHit(entries: ReadonlyArray<{ type: string; message?: unknown }>): number | undefined {
-  let cacheRead = 0;
-  let cacheInput = 0;
-  for (const entry of entries) {
-    if (entry.type !== "message" || !entry.message || typeof entry.message !== "object") continue;
-    const message = entry.message as { role?: unknown; usage?: unknown };
-    if (message.role !== "assistant" || !message.usage || typeof message.usage !== "object") continue;
-    const usage = message.usage as { input?: unknown; cacheRead?: unknown; cacheWrite?: unknown };
-    if (
-      typeof usage.input !== "number" ||
-      !Number.isFinite(usage.input) ||
-      typeof usage.cacheRead !== "number" ||
-      !Number.isFinite(usage.cacheRead) ||
-      typeof usage.cacheWrite !== "number" ||
-      !Number.isFinite(usage.cacheWrite)
-    )
-      continue;
-    cacheRead += usage.cacheRead;
-    cacheInput += usage.input + usage.cacheRead + usage.cacheWrite;
-  }
-  return cacheInput > 0 ? (cacheRead / cacheInput) * 100 : undefined;
-}
-
 // Closely follows Claude Code's statusline: one main line with terse markers
-// such as c: and b:, and provider usage on the right.
+// such as s: and b:, and provider usage on the right.
 export default function (pi: ExtensionAPI) {
-  let cacheHitVersion = 0;
-  let cacheHitCache: { version: number; leafId: string | null; cacheHit?: number } | undefined;
-  const invalidateCacheHit = (): void => {
-    cacheHitVersion++;
-  };
-
   pi.on("session_start", (_event, ctx) => {
-    invalidateCacheHit();
     ctx.ui.setFooter((tui, theme, footerData) => {
       const redrawTimer = setInterval(() => tui.invalidate(), REDRAW_INTERVAL_MS);
       return {
@@ -105,19 +75,6 @@ export default function (pi: ExtensionAPI) {
             line += ` ${theme.fg(shownTokens >= CONTEXT_USAGE_ERROR_TOKENS ? "error" : "borderAccent", `${used}/${total}`)}`;
           }
 
-          const leafId = ctx.sessionManager.getLeafId();
-          if (!cacheHitCache || cacheHitCache.version !== cacheHitVersion || cacheHitCache.leafId !== leafId) {
-            const branch = ctx.sessionManager.getBranch();
-            cacheHitCache = {
-              version: cacheHitVersion,
-              leafId,
-              cacheHit: calculateFooterCacheHit(branch),
-            };
-          }
-          if (cacheHitCache.cacheHit !== undefined) {
-            line += ` ${theme.fg("warning", `c:${Math.round(cacheHitCache.cacheHit)}%`)}`;
-          }
-
           const usage = decodeFooterUsageStatus(statuses.get(USAGE_STATUS_KEY));
           const usageReady = usage?.state === "ready" && usage.provider === model?.provider;
           const providerText = model?.provider ?? "";
@@ -157,8 +114,4 @@ export default function (pi: ExtensionAPI) {
       };
     });
   });
-
-  pi.on("turn_end", invalidateCacheHit);
-  pi.on("session_tree", invalidateCacheHit);
-  pi.on("session_compact", invalidateCacheHit);
 }

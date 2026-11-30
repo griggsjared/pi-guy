@@ -1,9 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import statusline, { decodeFooterUsageStatus } from "../../src/statusline/index.ts";
-import { tempDir } from "../helpers/fs.ts";
 import { captureHandlers } from "../helpers/pi.ts";
 import { fakeTheme } from "../helpers/theme.ts";
 import { mountFooter } from "./helpers.ts";
@@ -28,90 +26,6 @@ test("rejects malformed status transport and accepts unknown state", () => {
   );
 });
 
-test("refreshes footer leaf cache for persisted usage and keeps cache hits branch-local", async (t) => {
-  const directory = await tempDir(t, "statusline-cost-");
-  const sessionManager = SessionManager.create(directory, directory);
-  const usage = (total: number) => ({
-    input: 25,
-    output: 0,
-    cacheRead: 75,
-    cacheWrite: 0,
-    totalTokens: 100,
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total },
-  });
-  const { handlers, on } = captureHandlers();
-  let footer: any;
-  let rendered: any;
-  let branchReads = 0;
-  statusline({ on } as any);
-  const context = {
-    model: { name: "model", provider: "deepseek" },
-    thinkingLevel: "off",
-    getContextUsage: () => undefined,
-    sessionManager: {
-      getLeafId: () => sessionManager.getLeafId(),
-      getBranch: () => {
-        branchReads++;
-        return sessionManager.getBranch();
-      },
-    },
-    ui: {
-      setFooter(callback: any) {
-        footer = callback;
-      },
-    },
-  };
-  try {
-    const userId = sessionManager.appendMessage({ role: "user", content: "test", timestamp: 0 });
-    const assistantId = sessionManager.appendMessage({
-      role: "assistant",
-      content: [],
-      api: "openai-completions",
-      provider: "deepseek",
-      model: "model",
-      usage: usage(1),
-      stopReason: "stop",
-      timestamp: 0,
-    });
-    handlers.get("session_start")?.[0]?.({}, context);
-    rendered = footer({ invalidate() {} }, fakeTheme(), { getExtensionStatuses: () => new Map() });
-    assert.match(rendered.render(120)[0], /c:75% {2,}deepseek $/);
-    rendered.render(120);
-    assert.equal(branchReads, 1);
-    const warm = sessionManager.appendUsage("cache_warm", "deepseek", "model", {
-      ...usage(2),
-      input: 100,
-      cacheRead: 0,
-    });
-    assert.equal(sessionManager.getLeafId(), warm.id);
-    assert.equal(warm.parentId, assistantId);
-    assert.match(rendered.render(120)[0], /c:75% {2,}deepseek $/);
-    assert.equal(branchReads, 2);
-    sessionManager.branchWithSummary(assistantId, "branch", undefined, false, usage(6));
-    assert.match(rendered.render(120)[0], /c:75% {2,}deepseek $/);
-    sessionManager.branch(userId);
-    const otherAssistantId = sessionManager.appendMessage({
-      role: "assistant",
-      content: [],
-      api: "openai-completions",
-      provider: "deepseek",
-      model: "model",
-      usage: { ...usage(1), input: 75, cacheRead: 25 },
-      stopReason: "stop",
-      timestamp: 0,
-    });
-    assert.match(rendered.render(120)[0], /c:25% {2,}deepseek $/);
-    sessionManager.branch(warm.id);
-    assert.match(rendered.render(120)[0], /c:75% {2,}deepseek $/);
-    sessionManager.branch(otherAssistantId);
-    assert.match(rendered.render(120)[0], /c:25% {2,}deepseek $/);
-    sessionManager.resetLeaf();
-    assert.equal(rendered.render(120)[0], " model" + " ".repeat(105) + "deepseek ");
-  } finally {
-    rendered?.dispose();
-  }
-});
-
 test("right-aligns balance beside DeepSeek", () => {
   let rendered: any;
   const statuses = new Map([
@@ -130,10 +44,6 @@ test("right-aligns balance beside DeepSeek", () => {
     model: { name: "DeepSeek V4.1 Flash", provider: "deepseek" },
     thinkingLevel: "off",
     getContextUsage: () => undefined,
-    sessionManager: {
-      getLeafId: () => null,
-      getBranch: () => [{ type: "message", message: { role: "assistant", usage: { cost: { total: 0.042 } } } }],
-    },
   };
   try {
     rendered = mountFooter(context, statuses);
@@ -157,10 +67,6 @@ test("right-aligns nonquota providers without a balance", () => {
     model: { name: "DeepSeek V4.1 Flash", provider: "deepseek" },
     thinkingLevel: "off",
     getContextUsage: () => undefined,
-    sessionManager: {
-      getLeafId: () => null,
-      getBranch: () => [{ type: "message", message: { role: "assistant", usage: { cost: { total: 0.042 } } } }],
-    },
   };
   try {
     rendered = mountFooter(context, statuses);
@@ -180,7 +86,7 @@ test("right-aligns nonquota providers without a balance", () => {
   }
 });
 
-test("shows no usage until it is known, then right-aligns quota windows beside the provider without session cost", () => {
+test("shows no usage until it is known, then right-aligns quota windows beside the provider", () => {
   const { handlers, on } = captureHandlers();
   let footer: ((...args: any[]) => any) | undefined;
   let rendered: any;
@@ -193,15 +99,6 @@ test("shows no usage until it is known, then right-aligns quota windows beside t
     model: { name: "GPT-5.6 Luna", provider: "openai-codex" },
     thinkingLevel: "high",
     getContextUsage: () => ({ tokens: 1000, contextWindow: 200000 }),
-    sessionManager: {
-      getLeafId: () => null,
-      getBranch: () => [
-        {
-          type: "message",
-          message: { role: "assistant", usage: { input: 25, cacheRead: 75, cacheWrite: 0, cost: { total: 0.042 } } },
-        },
-      ],
-    },
     ui: {
       setFooter(callback: any) {
         footer = callback;
@@ -211,12 +108,11 @@ test("shows no usage until it is known, then right-aligns quota windows beside t
   try {
     handlers.get("session_start")?.[0]?.({}, context);
     rendered = footer?.({ invalidate() {} }, fakeTheme(), { getExtensionStatuses: () => statuses });
-    const left = "GPT-5.6 Luna high s:review 1k/200k c:75%";
+    const left = "GPT-5.6 Luna high s:review 1k/200k";
     const pending = "openai-codex";
     const line = rendered.render(120)[0];
     assert.equal(line, ` ${left}` + " ".repeat(118 - left.length - pending.length) + `${pending} `);
     assert.equal(rendered.render(left.length + 4 + pending.length)[0], ` ${left}  ${pending} `);
-    assert.doesNotMatch(line, /s:\$/);
     assert.deepEqual(rendered.render(120).slice(1), []);
 
     statuses.set(
@@ -274,7 +170,6 @@ test("renders nothing for unknown Claude quota, then 5h and 7d usage resets besi
     model: { name: "Claude Sonnet", provider: "claude-bridge" },
     thinkingLevel: "off",
     getContextUsage: () => undefined,
-    sessionManager: { getLeafId: () => null, getBranch: () => [] },
     ui: {
       setFooter(callback: any) {
         footer = callback;
@@ -313,7 +208,6 @@ test("colors each quota window at usage thresholds across footer widths", () => 
     model: { name: "model", provider: "openai-codex" },
     thinkingLevel: "off",
     getContextUsage: () => undefined,
-    sessionManager: { getLeafId: () => null, getBranch: () => [] },
     ui: {
       setFooter(callback: any) {
         footer = callback;
@@ -388,7 +282,6 @@ test("colors dollar balances below one dollar and fifty cents", () => {
     model: { name: "model", provider: "deepseek" },
     thinkingLevel: "off",
     getContextUsage: () => undefined,
-    sessionManager: { getLeafId: () => null, getBranch: () => [] },
     ui: {
       setFooter(callback: any) {
         footer = callback;
@@ -467,10 +360,6 @@ test("never clips balance mid-number on narrow footers", () => {
     model: { name: "DeepSeek V4.1 Flash", provider: "deepseek" },
     thinkingLevel: "off",
     getContextUsage: () => undefined,
-    sessionManager: {
-      getLeafId: () => null,
-      getBranch: () => [{ type: "message", message: { role: "assistant", usage: { cost: { total: 0.042 } } } }],
-    },
     ui: {
       setFooter(callback: any) {
         footer = callback;
@@ -507,7 +396,6 @@ test("renders the subagent profile inline and reflects updates without duplicati
     model: { name: "model", provider: "anthropic" },
     thinkingLevel: "high" as string | undefined,
     getContextUsage: () => ({ tokens: 1000, contextWindow: 200000 }),
-    sessionManager: { getLeafId: () => null, getBranch: () => [] },
   };
   try {
     rendered = mountFooter(context, statuses);
@@ -561,12 +449,6 @@ test("renders ANSI-themed footer within a narrow width and disposes its timer", 
     model: { name: "a-very-long-model-name", provider: "openai-codex" },
     thinkingLevel: "off",
     getContextUsage: () => ({ tokens: contextTokens, contextWindow }),
-    sessionManager: {
-      getLeafId: () => null,
-      getBranch: () => [
-        { type: "message", message: { role: "assistant", usage: { input: 25, cacheRead: 75, cacheWrite: 0 } } },
-      ],
-    },
     ui: {
       setFooter(callback: any) {
         footer = callback;
@@ -594,12 +476,8 @@ test("renders ANSI-themed footer within a narrow width and disposes its timer", 
     );
     assert.match(rendered.render(120)[0], /\x1b\[38;2;230;151;92m s:a-very-long-selected-profile-name\x1b\[0m/);
     assert.match(rendered.render(120)[0], /\x1b\[34m1k\/1m\x1b\[0m/);
-    assert.match(rendered.render(120)[0], /\x1b\[33mc:75%\x1b\[0m/);
     const wide = rendered.render(120)[0].replace(/\x1b\[[0-9;]*m/g, "");
-    assert.match(
-      wide,
-      /^ a-very-long-model-name s:a-very-long-selected-profile-name 1k\/1m c:75% {2,}42% openai-codex $/,
-    );
+    assert.match(wide, /^ a-very-long-model-name s:a-very-long-selected-profile-name 1k\/1m {2,}42% openai-codex $/);
     assert.equal(wide.length, 120);
     contextTokens = 199_500;
     assert.match(rendered.render(120)[0], /\x1b\[31m200k\/1m\x1b\[0m/);
