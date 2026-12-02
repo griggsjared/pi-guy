@@ -41,7 +41,7 @@ test("widget is reinstalled after disposal and removed on shutdown", async (t) =
   const { registerCommand } = captureCommands();
   const tools = new Map<string, ReturnType<typeof createSubagentTool>>();
   const pi = {
-    events: { emit: () => {} },
+    events: { on: () => {}, emit: () => {} },
     registerFlag: () => {},
     getFlag: () => undefined,
     registerTool: (tool: ReturnType<typeof createSubagentTool>) => tools.set(tool.name, tool),

@@ -8,6 +8,8 @@ import type {
 import { Container, Text, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import type { Component } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
+import { SUBAGENT_PROFILE_PICKER_EVENT } from "../lib/events.ts";
+import type { SubagentProfilePickerRequest } from "../lib/events.ts";
 import { formatDuration } from "../lib/format.ts";
 import { OFF_PROFILE_NAME } from "./agents.ts";
 import { DEFAULT_TERMINAL_COLUMNS, MIN_DISPLAY_DURATION_MS, PROFILE_ENTRY_TYPE } from "./constants.ts";
@@ -996,6 +998,23 @@ export function registerStatusCommands(
     pi.registerShortcut("ctrl+shift+l", {
       description: "Open the subagent profile picker",
       handler: (ctx) => switchProfile("", ctx),
+    });
+    // A double click on the footer sends two requests, and a second picker would stack on the first.
+    let pickerOpen = false;
+    pi.events.on(SUBAGENT_PROFILE_PICKER_EVENT, (data) => {
+      if (pickerOpen) return;
+      const { ctx } = data as SubagentProfilePickerRequest;
+      pickerOpen = true;
+      void switchProfile("", ctx)
+        .catch((error) =>
+          ctx.ui.notify(
+            `Unable to open the subagent profile picker: ${error instanceof Error ? error.message : String(error)}`,
+            "error",
+          ),
+        )
+        .finally(() => {
+          pickerOpen = false;
+        });
     });
   }
 

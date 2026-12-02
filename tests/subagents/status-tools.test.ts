@@ -962,7 +962,7 @@ test("cancel results keep all targets but compact a resolved single target", asy
   assert.doesNotMatch(allText, /#1 scout · First title/);
 });
 
-test("/subagent-profile and its ctrl+shift+l shortcut preview, validate, and persist profiles", async () => {
+test("/subagent-profile, its ctrl+shift+l shortcut, and the footer picker request preview, validate, and persist profiles", async () => {
   const settings = parseSubagentSettings({
     profiles: {
       primary: { defaults: { model: "primary/model", thinkingLevel: "low" }, agents: {} },
@@ -995,7 +995,9 @@ test("/subagent-profile and its ctrl+shift+l shortcut preview, validate, and per
   let pickerOpens = 0;
   const { commands, registerCommand } = captureCommands();
   const shortcuts = new Map<string, { handler: (ctx: unknown) => Promise<void> | void }>();
+  const eventHandlers = new Map<string, (data: unknown) => void>();
   const pi = {
+    events: { on: (channel: string, handler: (data: unknown) => void) => eventHandlers.set(channel, handler) },
     appendEntry: (type: string, data: unknown) => entries.push([type, data]),
     sendMessage: (message: { customType: string; content: string }, options?: unknown) => {
       assert.equal(message.customType, PROFILE_ENTRY_TYPE);
@@ -1150,12 +1152,35 @@ test("/subagent-profile and its ctrl+shift+l shortcut preview, validate, and per
   assert.deepEqual(entries.at(-1), [PROFILE_ENTRY_TYPE, { name: "backup" }]);
   assert.equal(discoveries, 2);
 
+  const opensBeforeFooter = pickerOpens;
+  const footerRequest = {
+    ctx: {
+      ...ctx,
+      ui: {
+        notify: ctx.ui.notify,
+        custom: customProfilePicker((component) => {
+          pickerOpens += 1;
+          assert.match(renderText(component), /→ backup \(active\)/);
+          component.handleInput!("\u001b[A");
+          component.handleInput!("\r");
+        }),
+      },
+    },
+  };
+  const openPicker = eventHandlers.get("subagents:open-profile-picker")!;
+  openPicker(footerRequest);
+  openPicker(footerRequest);
+  await waitFor(() => activeProfile === "primary");
+  assert.equal(pickerOpens, opensBeforeFooter + 1);
+  assert.deepEqual(entries.at(-1), [PROFILE_ENTRY_TYPE, { name: "primary" }]);
+
   await command.handler("off", ctx);
   assert.equal(activeProfile, "off");
   assert.deepEqual(agentNotes, [
     "The user switched the subagent profile to backup. Subagents are available.",
     "The user switched the subagent profile to primary. Subagents are available.",
     "The user switched the subagent profile to backup. Subagents are available.",
+    "The user switched the subagent profile to primary. Subagents are available.",
     "The user turned subagents off. Do not launch subagents until the user turns them back on.",
   ]);
 });
@@ -1177,6 +1202,7 @@ test("subagent-profile picker shows one usage line per distinct provider, reques
   const { commands, registerCommand } = captureCommands();
   registerStatusCommands(
     {
+      events: { on: () => {} },
       appendEntry: () => {},
       registerCommand,
       registerShortcut: () => {},

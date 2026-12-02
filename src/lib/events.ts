@@ -1,10 +1,16 @@
-import type { Theme } from "@earendil-works/pi-coding-agent";
+import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 
 export const CONTEXT_FILES_EVENT = "context:files";
 
 export interface ContextFilesEvent {
   source: string;
   paths: string[];
+}
+
+export const SUBAGENT_PROFILE_PICKER_EVENT = "subagents:open-profile-picker";
+
+export interface SubagentProfilePickerRequest {
+  ctx: ExtensionContext;
 }
 
 export const PROVIDER_USAGE_REQUEST_EVENT = "provider-usage:request";
