@@ -427,7 +427,7 @@ test("renders the subagent profile inline and reflects updates without duplicati
 
 test("shows an empty blackhole ring while pi-blackhole is idle and collapses it only while a worker runs, without its own status line", (t) => {
   t.mock.timers.enable({ apis: ["Date", "setInterval"], now: 0 });
-  const frames = /[◯○◌◎◉●]/;
+  const frames = /[●◉◎○◌∘]/;
   const statuses = new Map<string, string>([
     ["blackhole", "bh O█░░  X█░░  \x1b[32m✓\x1b[0m \x1b[90m[observer]\x1b[0m +3"],
   ]);
@@ -441,23 +441,23 @@ test("shows an empty blackhole ring while pi-blackhole is idle and collapses it 
   try {
     rendered = mountFooter(context, statuses, { invalidate() {}, requestRender: () => renders++ });
     const settled = rendered.render(120);
-    assert.match(settled[0], /^ model 1k\/200k ◯ /);
+    assert.match(settled[0], /^ model 1k\/200k ◌ /);
     assert.deepEqual(settled.slice(1), []);
     t.mock.timers.tick(160);
     assert.equal(renders, 0);
-    assert.match(rendered.render(120)[0], /^ model 1k\/200k ◯ /);
+    assert.match(rendered.render(120)[0], /^ model 1k\/200k ◌ /);
 
     statuses.set("blackhole", "bh O█░░  X█░░  \x1b[36m⠋\x1b[0m \x1b[36m[observer]\x1b[0m");
-    assert.match(rendered.render(120)[0], /^ model 1k\/200k ○/);
+    assert.match(rendered.render(120)[0], /^ model 1k\/200k ◉/);
     t.mock.timers.tick(160);
     assert.equal(renders, 1);
-    assert.match(rendered.render(120)[0], /^ model 1k\/200k ◌/);
+    assert.match(rendered.render(120)[0], /^ model 1k\/200k ◎/);
     t.mock.timers.tick(160);
     assert.equal(renders, 2);
-    assert.match(rendered.render(120)[0], /^ model 1k\/200k ◎/);
+    assert.match(rendered.render(120)[0], /^ model 1k\/200k ○/);
 
     statuses.set("blackhole", "bh O█░░  X█░░  \x1b[32m✓\x1b[0m \x1b[90m[observer]\x1b[0m +3");
-    assert.match(rendered.render(120)[0], /^ model 1k\/200k ◯ /);
+    assert.match(rendered.render(120)[0], /^ model 1k\/200k ◌ /);
 
     statuses.delete("blackhole");
     assert.doesNotMatch(rendered.render(120)[0], frames);
@@ -490,7 +490,7 @@ test("clicking the model or subagent profile opens its picker, and clicking the 
   const click = (x: number, y = 0, button = "left") => rendered.handleMouse({ type: "click", button, x, y });
   try {
     const [line, ...below] = rendered.render(120);
-    assert.match(line, /^ model s:primary ◯/);
+    assert.match(line, /^ model s:primary ●/);
     assert.deepEqual(below, []);
 
     assert.deepEqual(click(1), { handled: true });
@@ -500,7 +500,7 @@ test("clicking the model or subagent profile opens its picker, and clicking the 
     assert.deepEqual(click(line.indexOf("s:primary")), { handled: true });
     assert.deepEqual(emitted, [["subagents:open-profile-picker", { ctx: context }]]);
 
-    const ring = line.indexOf("◯");
+    const ring = line.indexOf("●");
     assert.deepEqual(click(ring), { handled: true });
     assert.deepEqual(rendered.render(120).slice(1), [" bh O█░░  X█░░  ⠋ [observer] "]);
     assert.deepEqual(click(ring), { handled: true });
@@ -508,7 +508,7 @@ test("clicking the model or subagent profile opens its picker, and clicking the 
     assert.deepEqual(click(ring), { handled: true });
     assert.equal(rendered.render(120).length, 2);
 
-    for (const miss of [click(0), click(6), click(line.indexOf("◯") + 1), click(1, 1), click(1, 0, "right")]) {
+    for (const miss of [click(0), click(6), click(line.indexOf("●") + 1), click(1, 1), click(1, 0, "right")]) {
       assert.equal(miss, undefined);
     }
     assert.equal(modelPickerOpens, 2);

@@ -1,4 +1,4 @@
-import type { ExtensionAPI, ThemeColor } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import type { TUI, TuiMouseEvent } from "@earendil-works/pi-tui";
 import { SUBAGENT_PROFILE_PICKER_EVENT } from "../lib/events.ts";
@@ -14,15 +14,9 @@ const SUBAGENT_PROFILE_STATUS_KEY = "subagent-profile";
 const BLACKHOLE_STATUS_KEY = "blackhole";
 const USAGE_REDRAW_INTERVAL_MS = 60_000;
 const BLACKHOLE_FRAME_INTERVAL_MS = 160;
-// A muted ring that thickens and fills until it collapses into an accent core, then re-forms.
-const BLACKHOLE_FRAMES: ReadonlyArray<{ glyph: string; color: ThemeColor }> = [
-  { glyph: "◯", color: "muted" },
-  { glyph: "○", color: "muted" },
-  { glyph: "◌", color: "muted" },
-  { glyph: "◎", color: "accent" },
-  { glyph: "◉", color: "accent" },
-  { glyph: "●", color: "accent" },
-];
+// A solid core is pulled inward until only a small ring is left. While idle, a muted dotted ring stays.
+const BLACKHOLE_FRAMES = ["●", "◉", "◎", "○", "◌", "∘"];
+const BLACKHOLE_IDLE_FRAME = "◌";
 // pi-blackhole spins a braille glyph in front of a worker still running and a ✓ in front of one that finished.
 const BLACKHOLE_RUNNING_PATTERN = /[\u2800-\u28FF]/;
 const MODEL_SELECT_ACTION = "app.model.select";
@@ -139,9 +133,9 @@ export default function (pi: ExtensionAPI) {
           if (blackholeStatus !== undefined) {
             const frame = blackholeRunning
               ? BLACKHOLE_FRAMES[Math.floor(Date.now() / BLACKHOLE_FRAME_INTERVAL_MS) % BLACKHOLE_FRAMES.length]!
-              : BLACKHOLE_FRAMES[0]!;
-            line += theme.fg(frame.color, ` ${frame.glyph}`);
-            markAppended(frame.glyph, () => {
+              : BLACKHOLE_IDLE_FRAME;
+            line += theme.fg(blackholeRunning ? "accent" : "muted", ` ${frame}`);
+            markAppended(frame, () => {
               showBlackholeStatus = !showBlackholeStatus;
             });
           }
