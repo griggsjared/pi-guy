@@ -385,11 +385,12 @@ test("never clips balance mid-number on narrow footers", () => {
   }
 });
 
-test("renders the subagent profile inline and reflects updates without duplicating job rows", () => {
+test("renders the subagent profile inline, hides the Cursor status, and reflects updates without duplicating job rows", () => {
   let rendered: any;
   const statuses = new Map([
     ["subagents", "jobs:1 running"],
     ["modes", "plan"],
+    ["cursor", "cursor:local · fast:off"],
     ["other", "other status"],
   ]);
   const context = {

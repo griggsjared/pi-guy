@@ -12,6 +12,8 @@ const MODES_STATUS_KEY = "modes";
 // Must match PROFILE_ENTRY_TYPE in src/subagents/constants.ts, which sets this status.
 const SUBAGENT_PROFILE_STATUS_KEY = "subagent-profile";
 const BLACKHOLE_STATUS_KEY = "blackhole";
+// Set by pi-cursor-sdk while a Cursor model is active.
+const CURSOR_STATUS_KEY = "cursor";
 const USAGE_REDRAW_INTERVAL_MS = 60_000;
 const BLACKHOLE_FRAME_INTERVAL_MS = 160;
 // A solid core is pulled inward until only a small ring is left. While idle, a muted dotted ring stays.
@@ -171,6 +173,7 @@ export default function (pi: ExtensionAPI) {
                 key !== MODES_STATUS_KEY &&
                 key !== SUBAGENT_PROFILE_STATUS_KEY &&
                 key !== USAGE_STATUS_KEY &&
+                key !== CURSOR_STATUS_KEY &&
                 (key !== BLACKHOLE_STATUS_KEY || showBlackholeStatus),
             )
             .sort(([a], [b]) => a.localeCompare(b))
