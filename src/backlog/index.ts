@@ -9,12 +9,16 @@ import { Type } from "typebox";
 const BACKLOG_DIR = "backlog";
 const SECTION_KEY = "backlog";
 const ITEM_PREFIX = "- ";
+const ACTIONS = ["add", "list", "edit", "done", "folders"] as const;
 
 const BacklogParams = Type.Object({
-  action: StringEnum(["add", "list", "edit", "done", "folders"] as const, {
-    description:
-      "add saves one item; list shows the items; edit replaces an item's text by number; done removes an item by number; folders lists every folder that has a backlog.",
-  }),
+  // The published StringEnum's type isn't TypeBox's; Type.Unsafe keeps params.action typed as the union.
+  action: Type.Unsafe<(typeof ACTIONS)[number]>(
+    StringEnum(ACTIONS, {
+      description:
+        "add saves one item; list shows the items; edit replaces an item's text by number; done removes an item by number; folders lists every folder that has a backlog.",
+    }),
+  ),
   text: Type.Optional(Type.String({ description: "One line: what and where. Required for add and edit." })),
   id: Type.Optional(Type.Integer({ description: "Item number from list. Required for edit and done." })),
   folder: Type.Optional(

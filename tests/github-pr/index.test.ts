@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFile, rm, stat } from "node:fs/promises";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
-import type { ExtensionAPI, ExtensionToolContext } from "@earendil-works/pi-coding-agent";
+import type { ExecResult, ExtensionAPI, ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import githubPr from "../../src/github-pr/index.ts";
 
 const host = "github.com";
@@ -23,20 +23,15 @@ interface Command {
   command: string;
   args: string[];
 }
-interface Result {
-  code: number;
-  stdout: string;
-  stderr: string;
-  killed: boolean;
-}
 type Failure = "gh" | "remote" | "auth" | "repo";
-const ok = (value: unknown): Result => ({
+const ok = (value: unknown): ExecResult => ({
   code: 0,
   stdout: typeof value === "string" ? value : JSON.stringify(value),
   stderr: "",
   killed: false,
+  truncated: false,
 });
-const failed: Result = { code: 1, stdout: "", stderr: "offline unavailable", killed: false };
+const failed: ExecResult = { code: 1, stdout: "", stderr: "offline unavailable", killed: false, truncated: false };
 const flag = (args: string[], name: string) => args[args.indexOf(name) + 1];
 const field = (args: string[], name: string) => args.find((arg) => arg.startsWith(`${name}=`))?.slice(name.length + 1);
 const threadPage = (nodes: unknown[]) => [
@@ -65,7 +60,7 @@ function harness(t: TestContext) {
     failure: undefined as Failure | undefined,
     remote: `origin\tgit@${host}:${repo}.git (fetch)\norigin\tgit@${host}:${repo}.git (push)\n`,
     pr: pullRequest,
-    override: undefined as ((call: Command) => Result | undefined) | undefined,
+    override: undefined as ((call: Command) => ExecResult | undefined) | undefined,
   };
   const api: Pick<ExtensionAPI, "registerTool" | "on" | "setActiveTools" | "exec"> = {
     registerTool(definition) {

@@ -102,7 +102,7 @@ interface TuiLike {
         },
         kb: unknown,
         done: (value: T) => void,
-      ) => { render(w: number): string[]; invalidate(): void; handleInput(data: string): void },
+      ) => { render(w: number): readonly string[]; invalidate(): void; handleInput(data: string): void },
     ): Promise<T>;
   };
 }

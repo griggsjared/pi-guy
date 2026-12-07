@@ -283,6 +283,7 @@ test("header shows the pi-bolt version between Pi and pi-guy only when running o
     stderr: "",
     code: 0,
     killed: false,
+    truncated: false,
   });
   await onPiBolt.result.promise;
   assert.equal(onPiBolt.renderRequests, beforeReply + 1);
@@ -297,7 +298,13 @@ test("shutdown aborts the version probe and ignores its late result", async (t) 
   assert.equal(signal.aborted, false);
   await probe.handlers.get("session_shutdown")![0]!({}, {});
   assert.equal(signal.aborted, true);
-  probe.result.resolve({ stdout: `${VERSION} (Pi-Bolt 1.0.1)\n`, stderr: "", code: 0, killed: false });
+  probe.result.resolve({
+    stdout: `${VERSION} (Pi-Bolt 1.0.1)\n`,
+    stderr: "",
+    code: 0,
+    killed: false,
+    truncated: false,
+  });
   await probe.result.promise;
   assert.ok(probe.render().includes(`pi v${VERSION} · pi-guy v`));
 });
@@ -315,6 +322,7 @@ test("header leaves out the pi-bolt version when its probe fails", async (t) => 
           stderr: "probe failed",
           code: failure === "non-zero exit" ? 1 : 0,
           killed: failure === "killed",
+          truncated: false,
         });
       await flush();
       assert.ok(probe.render().includes(`pi v${VERSION} · pi-guy v`));
@@ -436,7 +444,7 @@ test("header uses the package version tag or its Git commit, without using a par
             : (scenario === "tagged") === (args[1][2] === "843cbb0")
               ? `v${version}\n`
               : "";
-        return { stdout, stderr: "", code: 0, killed: false };
+        return { stdout, stderr: "", code: 0, killed: false, truncated: false };
       });
       if (scenario === "untagged") {
         assert.ok(probe.render().includes("  Extensions: none\n"));
@@ -446,6 +454,7 @@ test("header uses the package version tag or its Git commit, without using a par
           stderr: "",
           code: 0,
           killed: false,
+          truncated: false,
         });
         await flush();
         assert.equal(probe.renderRequests, beforeReply + 1);
@@ -474,13 +483,14 @@ test("shutdown ignores a late Git version result", async () => {
     stderr: "",
     code: 0,
     killed: false,
+    truncated: false,
   });
   await flush();
   assert.equal(probe.render(), before);
 });
 
 async function startHeaderProbe(
-  gitExec: ExtensionAPI["exec"] = async () => ({ stdout: "", stderr: "", code: 1, killed: false }),
+  gitExec: ExtensionAPI["exec"] = async () => ({ stdout: "", stderr: "", code: 1, killed: false, truncated: false }),
 ) {
   const calls: Parameters<ExtensionAPI["exec"]>[] = [];
   const result = Promise.withResolvers<Awaited<ReturnType<ExtensionAPI["exec"]>>>();

@@ -32,6 +32,7 @@ const PULL_REQUEST_FIELDS = [
 
 const CHECKS_EXIT_FAILING = 1;
 const CHECKS_EXIT_PENDING = 8;
+const ACTIONS = ["status", "view", "feedback", "checks"] as const;
 
 interface GithubPrDetails {
   action: string;
@@ -50,10 +51,13 @@ interface GithubPrDetails {
 
 const GithubPrParams = Type.Object({
   action: Type.Optional(
-    StringEnum(["status", "view", "feedback", "checks"] as const, {
-      description: "What to inspect. Defaults to feedback, excluding resolved inline threads.",
-      default: "feedback",
-    }),
+    // The published StringEnum's type isn't TypeBox's; Type.Unsafe keeps params.action typed as the union.
+    Type.Unsafe<(typeof ACTIONS)[number]>(
+      StringEnum(ACTIONS, {
+        description: "What to inspect. Defaults to feedback, excluding resolved inline threads.",
+        default: "feedback",
+      }),
+    ),
   ),
   pr: Type.Optional(
     Type.String({
