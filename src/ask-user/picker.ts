@@ -103,6 +103,7 @@ interface TuiLike {
         kb: unknown,
         done: (value: T) => void,
       ) => { render(w: number): readonly string[]; invalidate(): void; handleInput(data: string): void },
+      options?: { blocked?: { kind: "question"; message: string } },
     ): Promise<T>;
   };
 }
@@ -221,132 +222,135 @@ export function pickTui(
   signal?: AbortSignal,
   initial?: InitialState,
 ): Promise<PickResult | null> {
-  return ctx.ui.custom<PickResult | null>((tui, theme, _kb, done) => {
-    const container = new Container();
-    container.addChild(new DynamicBorder((s: string) => theme.fg("borderAccent", s)));
-    if (question.title) {
-      container.addChild(new Text(theme.fg("accent", theme.bold(question.title)), 1, 0));
-    }
-    container.addChild(new Text(theme.fg("text", question.question), 1, 0));
-    if (question.description) {
-      container.addChild(new Text(theme.fg("muted", question.description), 1, 0));
-    }
-    let typing: "other" | "context" | null = null;
-    let inputText = "";
-    let contextItem: SelectItem | null = null;
-    const kb = getKeybindings();
-    const textInput = new Text("", 1, 0);
-    const updateTextInput = () => {
-      const label = typing === "other" ? "Other: " : "Extra context: ";
-      textInput.setText(
-        typing
-          ? theme.fg("accent", theme.bold(label)) + theme.fg("toolOutput", inputText) + theme.fg("warning", "▏")
-          : "",
+  return ctx.ui.custom<PickResult | null>(
+    (tui, theme, _kb, done) => {
+      const container = new Container();
+      container.addChild(new DynamicBorder((s: string) => theme.fg("borderAccent", s)));
+      if (question.title) {
+        container.addChild(new Text(theme.fg("accent", theme.bold(question.title)), 1, 0));
+      }
+      container.addChild(new Text(theme.fg("text", question.question), 1, 0));
+      if (question.description) {
+        container.addChild(new Text(theme.fg("muted", question.description), 1, 0));
+      }
+      let typing: "other" | "context" | null = null;
+      let inputText = "";
+      let contextItem: SelectItem | null = null;
+      const kb = getKeybindings();
+      const textInput = new Text("", 1, 0);
+      const updateTextInput = () => {
+        const label = typing === "other" ? "Other: " : "Extra context: ";
+        textInput.setText(
+          typing
+            ? theme.fg("accent", theme.bold(label)) + theme.fg("toolOutput", inputText) + theme.fg("warning", "▏")
+            : "",
+        );
+        tui.requestRender();
+      };
+      const beginOther = () => {
+        typing = "other";
+        inputText = initial?.otherText ?? "";
+        contextItem = null;
+        updateTextInput();
+      };
+      const beginContext = (item: SelectItem) => {
+        typing = "context";
+        inputText = initial?.contexts?.[item.value] ?? "";
+        contextItem = item;
+        updateTextInput();
+      };
+      const selectList = new MultiLineSelectList(
+        initial?.otherText
+          ? items.map((item) => (item.value === OTHER_VALUE ? { ...item, description: initial.otherText } : item))
+          : items,
+        Math.min(items.length, MAX_VISIBLE_ITEMS),
+        listTheme(theme),
       );
-      tui.requestRender();
-    };
-    const beginOther = () => {
-      typing = "other";
-      inputText = initial?.otherText ?? "";
-      contextItem = null;
-      updateTextInput();
-    };
-    const beginContext = (item: SelectItem) => {
-      typing = "context";
-      inputText = initial?.contexts?.[item.value] ?? "";
-      contextItem = item;
-      updateTextInput();
-    };
-    const selectList = new MultiLineSelectList(
-      initial?.otherText
-        ? items.map((item) => (item.value === OTHER_VALUE ? { ...item, description: initial.otherText } : item))
-        : items,
-      Math.min(items.length, MAX_VISIBLE_ITEMS),
-      listTheme(theme),
-    );
-    selectList.setSelectedIndex(
-      Math.max(
-        0,
-        items.findIndex((item) => item.value === initial?.values?.[0]),
-      ),
-    );
-    selectList.onSelect = (item) => {
-      if (item.value === CHAT_VALUE) {
-        done({ kind: "chat" });
-        return;
-      }
-      if (item.value === OTHER_VALUE) {
-        beginOther();
-        return;
-      }
-      done({ kind: "item", item });
-    };
-    selectList.onCancel = () => done(null);
-    container.addChild(selectList);
-    container.addChild(textInput);
-    container.addChild(
-      new Text(theme.fg("dim", "↑↓ navigate • 1-9 select • tab add context • enter confirm • esc cancel"), 1, 0),
-    );
-    container.addChild(new DynamicBorder((s: string) => theme.fg("borderAccent", s)));
-    signal?.addEventListener("abort", () => done(null), { once: true });
-    return {
-      render: (w) => container.render(w),
-      invalidate: () => container.invalidate(),
-      handleInput: (data) => {
-        if (typing) {
-          if (kb.matches(data, "tui.select.cancel") || data === "escape" || data === "ctrl+c") {
-            typing = null;
-            inputText = "";
-            contextItem = null;
-            updateTextInput();
-          } else if (kb.matches(data, "tui.select.confirm") || data === "\n" || data === "enter" || data === "\r") {
-            const text = inputText.trim();
-            if (typing === "context" && contextItem) {
-              done({ kind: "item", item: contextItem, context: text || undefined });
-            } else if (text) {
-              done({ kind: "other", text });
-            } else {
+      selectList.setSelectedIndex(
+        Math.max(
+          0,
+          items.findIndex((item) => item.value === initial?.values?.[0]),
+        ),
+      );
+      selectList.onSelect = (item) => {
+        if (item.value === CHAT_VALUE) {
+          done({ kind: "chat" });
+          return;
+        }
+        if (item.value === OTHER_VALUE) {
+          beginOther();
+          return;
+        }
+        done({ kind: "item", item });
+      };
+      selectList.onCancel = () => done(null);
+      container.addChild(selectList);
+      container.addChild(textInput);
+      container.addChild(
+        new Text(theme.fg("dim", "↑↓ navigate • 1-9 select • tab add context • enter confirm • esc cancel"), 1, 0),
+      );
+      container.addChild(new DynamicBorder((s: string) => theme.fg("borderAccent", s)));
+      signal?.addEventListener("abort", () => done(null), { once: true });
+      return {
+        render: (w) => container.render(w),
+        invalidate: () => container.invalidate(),
+        handleInput: (data) => {
+          if (typing) {
+            if (kb.matches(data, "tui.select.cancel") || data === "escape" || data === "ctrl+c") {
               typing = null;
+              inputText = "";
+              contextItem = null;
+              updateTextInput();
+            } else if (kb.matches(data, "tui.select.confirm") || data === "\n" || data === "enter" || data === "\r") {
+              const text = inputText.trim();
+              if (typing === "context" && contextItem) {
+                done({ kind: "item", item: contextItem, context: text || undefined });
+              } else if (text) {
+                done({ kind: "other", text });
+              } else {
+                typing = null;
+                updateTextInput();
+              }
+            } else if (data === "backspace" || data === "\u007f") {
+              inputText = inputText.slice(0, -1);
+              updateTextInput();
+            } else if (data === "space") {
+              inputText += " ";
+              updateTextInput();
+            } else if (data.length === 1 && data >= " ") {
+              inputText += data;
               updateTextInput();
             }
-          } else if (data === "backspace" || data === "\u007f") {
-            inputText = inputText.slice(0, -1);
-            updateTextInput();
-          } else if (data === "space") {
-            inputText += " ";
-            updateTextInput();
-          } else if (data.length === 1 && data >= " ") {
-            inputText += data;
-            updateTextInput();
-          }
-          return;
-        }
-        if (kb.matches(data, "tui.input.tab") || data === "tab") {
-          const item = selectList.getSelectedItem();
-          if (item?.value === OTHER_VALUE) beginOther();
-          else if (item && item.value !== CHAT_VALUE) beginContext(item);
-          return;
-        }
-        if (DIGIT_KEY_RE.test(data)) {
-          const item = items[Number(data) - 1];
-          if (item) {
-            if (item.value === CHAT_VALUE) {
-              done({ kind: "chat" });
-              return;
-            }
-            if (item.value === OTHER_VALUE) {
-              beginOther();
-              return;
-            }
-            done({ kind: "item", item });
             return;
           }
-        }
-        selectList.handleInput(data);
-        tui.requestRender();
-      },
-    };
-  });
+          if (kb.matches(data, "tui.input.tab") || data === "tab") {
+            const item = selectList.getSelectedItem();
+            if (item?.value === OTHER_VALUE) beginOther();
+            else if (item && item.value !== CHAT_VALUE) beginContext(item);
+            return;
+          }
+          if (DIGIT_KEY_RE.test(data)) {
+            const item = items[Number(data) - 1];
+            if (item) {
+              if (item.value === CHAT_VALUE) {
+                done({ kind: "chat" });
+                return;
+              }
+              if (item.value === OTHER_VALUE) {
+                beginOther();
+                return;
+              }
+              done({ kind: "item", item });
+              return;
+            }
+          }
+          selectList.handleInput(data);
+          tui.requestRender();
+        },
+      };
+    },
+    { blocked: { kind: "question", message: question.question } },
+  );
 }
 
 export function pickMultiTui(
@@ -356,203 +360,209 @@ export function pickMultiTui(
   signal?: AbortSignal,
   initial?: InitialState,
 ): Promise<PickResult | null> {
-  return ctx.ui.custom<PickResult | null>((tui, theme, _kb, done) => {
-    const container = new Container();
-    container.addChild(new DynamicBorder((s: string) => theme.fg("borderAccent", s)));
-    if (question.title) {
-      container.addChild(new Text(theme.fg("accent", theme.bold(question.title)), 1, 0));
-    }
-    container.addChild(new Text(theme.fg("text", question.question), 1, 0));
-    if (question.description) {
-      container.addChild(new Text(theme.fg("muted", question.description), 1, 0));
-    }
-    const selected = new Set<string>(initial?.values ?? []);
-    const contexts = new Map<string, string>(Object.entries(initial?.contexts ?? {}));
-    let listHolder: MultiLineSelectList;
-    let cursor = 0;
-    let typing: "other" | "context" | null = null;
-    let inputText = "";
-    let contextValue: string | null = null;
-    let committedOtherText = initial?.otherText ?? "";
-    const kb = getKeybindings();
-    const textInput = new Text("", 1, 0);
-    const updateTextInput = () => {
-      const label = typing === "other" ? "Other: " : "Extra context: ";
-      textInput.setText(
-        typing
-          ? theme.fg("accent", theme.bold(label)) + theme.fg("toolOutput", inputText) + theme.fg("warning", "▏")
-          : "",
-      );
-      tui.requestRender();
-    };
-    const listItems = (): SelectItem[] => [
-      ...items.map((item) => ({
-        ...item,
-        label: selected.has(item.value) ? `${theme.fg("success", "✓")} ${item.label}` : `  ${item.label}`,
-        description:
-          item.value === OTHER_VALUE && selected.has(OTHER_VALUE)
-            ? committedOtherText
-            : contexts.has(item.value)
-              ? `${item.description ? `${item.description} · ` : ""}Context: ${contexts.get(item.value)}`
-              : item.description,
-      })),
-      ...(selected.size > 0 ? [{ value: DONE_VALUE, label: "  Done", description: "Confirm selection" }] : []),
-    ];
-    const replaceList = (from: MultiLineSelectList, next: MultiLineSelectList) => {
-      const index = container.children.indexOf(from);
-      container.removeChild(from);
-      if (index !== -1) container.children.splice(index, 0, next);
-      else container.addChild(next);
-    };
-    const makeList = (): MultiLineSelectList => {
-      const selectList = new MultiLineSelectList(
-        listItems(),
-        Math.min(items.length + 1, MAX_VISIBLE_ITEMS),
-        listTheme(theme),
-        4,
-      );
-      selectList.setSelectedIndex(Math.min(cursor, items.length));
-      selectList.onSelectionChange = (item) => {
-        cursor = listItems().findIndex((i) => i.value === item.value);
+  return ctx.ui.custom<PickResult | null>(
+    (tui, theme, _kb, done) => {
+      const container = new Container();
+      container.addChild(new DynamicBorder((s: string) => theme.fg("borderAccent", s)));
+      if (question.title) {
+        container.addChild(new Text(theme.fg("accent", theme.bold(question.title)), 1, 0));
+      }
+      container.addChild(new Text(theme.fg("text", question.question), 1, 0));
+      if (question.description) {
+        container.addChild(new Text(theme.fg("muted", question.description), 1, 0));
+      }
+      const selected = new Set<string>(initial?.values ?? []);
+      const contexts = new Map<string, string>(Object.entries(initial?.contexts ?? {}));
+      let listHolder: MultiLineSelectList;
+      let cursor = 0;
+      let typing: "other" | "context" | null = null;
+      let inputText = "";
+      let contextValue: string | null = null;
+      let committedOtherText = initial?.otherText ?? "";
+      const kb = getKeybindings();
+      const textInput = new Text("", 1, 0);
+      const updateTextInput = () => {
+        const label = typing === "other" ? "Other: " : "Extra context: ";
+        textInput.setText(
+          typing
+            ? theme.fg("accent", theme.bold(label)) + theme.fg("toolOutput", inputText) + theme.fg("warning", "▏")
+            : "",
+        );
+        tui.requestRender();
       };
-      selectList.onSelect = (item) => {
-        if (item.value === DONE_VALUE) {
-          done({
-            kind: "multi",
-            values: [...selected],
-            otherToggled: selected.has(OTHER_VALUE),
-            otherText: selected.has(OTHER_VALUE) ? committedOtherText : undefined,
-            contexts: Object.fromEntries(contexts),
-          });
-          return;
-        }
-        toggle(item.value);
+      const listItems = (): SelectItem[] => [
+        ...items.map((item) => ({
+          ...item,
+          label: selected.has(item.value) ? `${theme.fg("success", "✓")} ${item.label}` : `  ${item.label}`,
+          description:
+            item.value === OTHER_VALUE && selected.has(OTHER_VALUE)
+              ? committedOtherText
+              : contexts.has(item.value)
+                ? `${item.description ? `${item.description} · ` : ""}Context: ${contexts.get(item.value)}`
+                : item.description,
+        })),
+        ...(selected.size > 0 ? [{ value: DONE_VALUE, label: "  Done", description: "Confirm selection" }] : []),
+      ];
+      const replaceList = (from: MultiLineSelectList, next: MultiLineSelectList) => {
+        const index = container.children.indexOf(from);
+        container.removeChild(from);
+        if (index !== -1) container.children.splice(index, 0, next);
+        else container.addChild(next);
       };
-      selectList.onCancel = () => done(null);
-      listHolder = selectList;
-      return selectList;
-    };
-    const rebuild = () => {
-      const current = listHolder;
-      replaceList(current, makeList());
-      tui.requestRender();
-    };
-    const beginTyping = (value: string) => {
-      cursor = listItems().findIndex((item) => item.value === value);
-      if (value === OTHER_VALUE) {
-        typing = "other";
-        inputText = selected.has(OTHER_VALUE) ? committedOtherText : (initial?.otherText ?? "");
-        contextValue = null;
-      } else {
-        typing = "context";
-        inputText = contexts.get(value) ?? "";
-        contextValue = value;
-      }
-      updateTextInput();
-    };
-    const toggle = (value: string) => {
-      if (value === CHAT_VALUE) {
-        done({ kind: "chat" });
-        return;
-      }
-      if (value === OTHER_VALUE) {
-        beginTyping(value);
-        return;
-      }
-      if (selected.has(value)) {
-        selected.delete(value);
-        contexts.delete(value);
-      } else {
-        selected.add(value);
-      }
-      cursor = listItems().findIndex((item) => item.value === value);
-      rebuild();
-    };
-    container.addChild(makeList());
-    container.addChild(textInput);
-    container.addChild(
-      new Text(
-        theme.fg("dim", "↑↓ navigate • 1-9 toggle • tab add context • enter/space toggle • done confirms • esc cancel"),
-        1,
-        0,
-      ),
-    );
-    container.addChild(new DynamicBorder((s: string) => theme.fg("borderAccent", s)));
-    signal?.addEventListener("abort", () => done(null), { once: true });
-    return {
-      render: (w) => container.render(w),
-      invalidate: () => container.invalidate(),
-      handleInput: (data) => {
-        if (typing) {
-          if (kb.matches(data, "tui.select.cancel") || data === "escape" || data === "ctrl+c") {
-            typing = null;
-            inputText = "";
-            contextValue = null;
-            updateTextInput();
-          } else if (kb.matches(data, "tui.select.confirm") || data === "\n" || data === "enter" || data === "\r") {
-            const text = inputText.trim();
-            if (typing === "context" && contextValue) {
-              selected.add(contextValue);
-              if (text) contexts.set(contextValue, text);
-              else contexts.delete(contextValue);
-            } else if (text) {
-              selected.add(OTHER_VALUE);
-              committedOtherText = text;
-            } else {
-              selected.delete(OTHER_VALUE);
-              committedOtherText = "";
-            }
-            typing = null;
-            inputText = "";
-            contextValue = null;
-            rebuild();
-            updateTextInput();
-          } else if (data === "backspace" || data === "\u007f") {
-            inputText = inputText.slice(0, -1);
-            updateTextInput();
-          } else if (data === "space") {
-            inputText += " ";
-            updateTextInput();
-          } else if (data.length === 1 && data >= " ") {
-            inputText += data;
-            updateTextInput();
-          }
-          return;
-        }
-        if (kb.matches(data, "tui.input.tab") || data === "tab") {
-          const item = listHolder.getSelectedItem();
-          if (item && item.value !== DONE_VALUE && item.value !== CHAT_VALUE) beginTyping(item.value);
-          return;
-        }
-        if (data === "space") {
-          const item = listHolder.getSelectedItem();
-          if (item && item.value !== DONE_VALUE) {
-            toggle(item.value);
-          }
-          return;
-        }
-        if (DIGIT_KEY_RE.test(data)) {
-          const item = listItems()[Number(data) - 1];
-          if (item) {
-            if (item.value === DONE_VALUE) {
-              done({
-                kind: "multi",
-                values: [...selected],
-                otherToggled: selected.has(OTHER_VALUE),
-                otherText: selected.has(OTHER_VALUE) ? committedOtherText : undefined,
-                contexts: Object.fromEntries(contexts),
-              });
-              return;
-            }
-            toggle(item.value);
+      const makeList = (): MultiLineSelectList => {
+        const selectList = new MultiLineSelectList(
+          listItems(),
+          Math.min(items.length + 1, MAX_VISIBLE_ITEMS),
+          listTheme(theme),
+          4,
+        );
+        selectList.setSelectedIndex(Math.min(cursor, items.length));
+        selectList.onSelectionChange = (item) => {
+          cursor = listItems().findIndex((i) => i.value === item.value);
+        };
+        selectList.onSelect = (item) => {
+          if (item.value === DONE_VALUE) {
+            done({
+              kind: "multi",
+              values: [...selected],
+              otherToggled: selected.has(OTHER_VALUE),
+              otherText: selected.has(OTHER_VALUE) ? committedOtherText : undefined,
+              contexts: Object.fromEntries(contexts),
+            });
             return;
           }
-        }
-        listHolder.handleInput(data);
+          toggle(item.value);
+        };
+        selectList.onCancel = () => done(null);
+        listHolder = selectList;
+        return selectList;
+      };
+      const rebuild = () => {
+        const current = listHolder;
+        replaceList(current, makeList());
         tui.requestRender();
-      },
-    };
-  });
+      };
+      const beginTyping = (value: string) => {
+        cursor = listItems().findIndex((item) => item.value === value);
+        if (value === OTHER_VALUE) {
+          typing = "other";
+          inputText = selected.has(OTHER_VALUE) ? committedOtherText : (initial?.otherText ?? "");
+          contextValue = null;
+        } else {
+          typing = "context";
+          inputText = contexts.get(value) ?? "";
+          contextValue = value;
+        }
+        updateTextInput();
+      };
+      const toggle = (value: string) => {
+        if (value === CHAT_VALUE) {
+          done({ kind: "chat" });
+          return;
+        }
+        if (value === OTHER_VALUE) {
+          beginTyping(value);
+          return;
+        }
+        if (selected.has(value)) {
+          selected.delete(value);
+          contexts.delete(value);
+        } else {
+          selected.add(value);
+        }
+        cursor = listItems().findIndex((item) => item.value === value);
+        rebuild();
+      };
+      container.addChild(makeList());
+      container.addChild(textInput);
+      container.addChild(
+        new Text(
+          theme.fg(
+            "dim",
+            "↑↓ navigate • 1-9 toggle • tab add context • enter/space toggle • done confirms • esc cancel",
+          ),
+          1,
+          0,
+        ),
+      );
+      container.addChild(new DynamicBorder((s: string) => theme.fg("borderAccent", s)));
+      signal?.addEventListener("abort", () => done(null), { once: true });
+      return {
+        render: (w) => container.render(w),
+        invalidate: () => container.invalidate(),
+        handleInput: (data) => {
+          if (typing) {
+            if (kb.matches(data, "tui.select.cancel") || data === "escape" || data === "ctrl+c") {
+              typing = null;
+              inputText = "";
+              contextValue = null;
+              updateTextInput();
+            } else if (kb.matches(data, "tui.select.confirm") || data === "\n" || data === "enter" || data === "\r") {
+              const text = inputText.trim();
+              if (typing === "context" && contextValue) {
+                selected.add(contextValue);
+                if (text) contexts.set(contextValue, text);
+                else contexts.delete(contextValue);
+              } else if (text) {
+                selected.add(OTHER_VALUE);
+                committedOtherText = text;
+              } else {
+                selected.delete(OTHER_VALUE);
+                committedOtherText = "";
+              }
+              typing = null;
+              inputText = "";
+              contextValue = null;
+              rebuild();
+              updateTextInput();
+            } else if (data === "backspace" || data === "\u007f") {
+              inputText = inputText.slice(0, -1);
+              updateTextInput();
+            } else if (data === "space") {
+              inputText += " ";
+              updateTextInput();
+            } else if (data.length === 1 && data >= " ") {
+              inputText += data;
+              updateTextInput();
+            }
+            return;
+          }
+          if (kb.matches(data, "tui.input.tab") || data === "tab") {
+            const item = listHolder.getSelectedItem();
+            if (item && item.value !== DONE_VALUE && item.value !== CHAT_VALUE) beginTyping(item.value);
+            return;
+          }
+          if (data === "space") {
+            const item = listHolder.getSelectedItem();
+            if (item && item.value !== DONE_VALUE) {
+              toggle(item.value);
+            }
+            return;
+          }
+          if (DIGIT_KEY_RE.test(data)) {
+            const item = listItems()[Number(data) - 1];
+            if (item) {
+              if (item.value === DONE_VALUE) {
+                done({
+                  kind: "multi",
+                  values: [...selected],
+                  otherToggled: selected.has(OTHER_VALUE),
+                  otherText: selected.has(OTHER_VALUE) ? committedOtherText : undefined,
+                  contexts: Object.fromEntries(contexts),
+                });
+                return;
+              }
+              toggle(item.value);
+              return;
+            }
+          }
+          listHolder.handleInput(data);
+          tui.requestRender();
+        },
+      };
+    },
+    { blocked: { kind: "question", message: question.question } },
+  );
 }
 
 function pickConfirmTui(
@@ -561,36 +571,39 @@ function pickConfirmTui(
   items: SelectItem[],
   signal?: AbortSignal,
 ): Promise<SelectItem | null> {
-  return ctx.ui.custom<SelectItem | null>((tui, theme, _kb, done) => {
-    const container = new Container();
-    container.addChild(new DynamicBorder((s: string) => theme.fg("borderAccent", s)));
-    container.addChild(new Text(theme.fg("accent", theme.bold("Confirm answers")), 1, 0));
-    for (const line of summary) {
-      container.addChild(new Text(theme.fg("muted", line), 1, 0));
-    }
-    const selectList = new MultiLineSelectList(items, Math.min(items.length, MAX_VISIBLE_ITEMS), listTheme(theme));
-    selectList.onSelect = (item) => done(item);
-    selectList.onCancel = () => done(null);
-    container.addChild(selectList);
-    container.addChild(new Text(theme.fg("dim", "↑↓ navigate • 1-9 select • enter confirm • esc cancel"), 1, 0));
-    container.addChild(new DynamicBorder((s: string) => theme.fg("borderAccent", s)));
-    signal?.addEventListener("abort", () => done(null), { once: true });
-    return {
-      render: (w) => container.render(w),
-      invalidate: () => container.invalidate(),
-      handleInput: (data) => {
-        if (DIGIT_KEY_RE.test(data)) {
-          const item = items[Number(data) - 1];
-          if (item) {
-            done(item);
-            return;
+  return ctx.ui.custom<SelectItem | null>(
+    (tui, theme, _kb, done) => {
+      const container = new Container();
+      container.addChild(new DynamicBorder((s: string) => theme.fg("borderAccent", s)));
+      container.addChild(new Text(theme.fg("accent", theme.bold("Confirm answers")), 1, 0));
+      for (const line of summary) {
+        container.addChild(new Text(theme.fg("muted", line), 1, 0));
+      }
+      const selectList = new MultiLineSelectList(items, Math.min(items.length, MAX_VISIBLE_ITEMS), listTheme(theme));
+      selectList.onSelect = (item) => done(item);
+      selectList.onCancel = () => done(null);
+      container.addChild(selectList);
+      container.addChild(new Text(theme.fg("dim", "↑↓ navigate • 1-9 select • enter confirm • esc cancel"), 1, 0));
+      container.addChild(new DynamicBorder((s: string) => theme.fg("borderAccent", s)));
+      signal?.addEventListener("abort", () => done(null), { once: true });
+      return {
+        render: (w) => container.render(w),
+        invalidate: () => container.invalidate(),
+        handleInput: (data) => {
+          if (DIGIT_KEY_RE.test(data)) {
+            const item = items[Number(data) - 1];
+            if (item) {
+              done(item);
+              return;
+            }
           }
-        }
-        selectList.handleInput(data);
-        tui.requestRender();
-      },
-    };
-  });
+          selectList.handleInput(data);
+          tui.requestRender();
+        },
+      };
+    },
+    { blocked: { kind: "question", message: "Confirm answers" } },
+  );
 }
 
 async function pickConfirmSimple(

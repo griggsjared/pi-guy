@@ -15,7 +15,7 @@ function tool() {
   return captureTools(askUser).get("ask_user")!;
 }
 
-function tui(screens: string[][], rendered: string[][] = []): ExtensionContext {
+function tui(screens: string[][], rendered: string[][] = [], options: unknown[] = []): ExtensionContext {
   return {
     hasUI: true,
     mode: "tui",
@@ -27,7 +27,9 @@ function tui(screens: string[][], rendered: string[][] = []): ExtensionContext {
           kb: unknown,
           done: (value: unknown) => void,
         ) => { render(width: number): string[]; handleInput(data: string): void },
+        option: unknown,
       ) => {
+        options.push(option);
         const keys = screens.shift();
         assert.ok(keys, "unexpected picker");
         let settled = false;
@@ -165,6 +167,19 @@ test("question progress advances across pickers and keeps its position when re-a
     rendered.map((lines) => lines.find((line) => line.includes("Question "))?.trim()),
     ["Question 1/3 · Approach", "Question 2/3", "Question 3/3", undefined, "Question 2/3", undefined],
   );
+});
+
+test("each picker tells Pi it is waiting on the user, with its question as the message", async () => {
+  const options: unknown[] = [];
+  await execute(tui([["1"], ["1", "5"], ["1"]], [], options), [
+    question,
+    { ...question, question: "Which features?", multiple: true },
+  ]);
+  assert.deepEqual(options, [
+    { blocked: { kind: "question", message: "Which approach?" } },
+    { blocked: { kind: "question", message: "Which features?" } },
+    { blocked: { kind: "question", message: "Confirm answers" } },
+  ]);
 });
 
 test("simple picker filters discussion options and summarizes answers and deferrals", async () => {
