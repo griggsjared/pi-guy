@@ -23,9 +23,13 @@ interface Widget {
   placement?: string;
 }
 
-function register() {
+function register(entries: Array<{ customType: string; data: unknown }> = [], renderers = new Map<string, any>()) {
   const { handlers, on } = captureHandlers();
-  workingIndicator({ on } as unknown as ExtensionAPI);
+  workingIndicator({
+    on,
+    registerEntryRenderer: (customType: string, renderer: unknown) => renderers.set(customType, renderer),
+    appendEntry: (customType: string, data: unknown) => entries.push({ customType, data }),
+  } as unknown as ExtensionAPI);
   return handlers;
 }
 
@@ -493,6 +497,93 @@ for (const [patternIndex, pattern] of [
     });
   }
 }
+
+test("streaming shows an estimated token rate and the settled run records the exact rate of completed requests", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 50_000 });
+  const entries: Array<{ customType: string; data: unknown }> = [];
+  const renderers = new Map<string, any>();
+  const handlers = register(entries, renderers);
+  const { calls, ctx } = createContext();
+  emit(handlers, "session_start", ctx);
+  emit(handlers, "agent_start", ctx);
+  const delta = (text: string) =>
+    emit(handlers, "message_update", ctx, {
+      message: assistantMessage(),
+      assistantMessageEvent: { type: "text_delta", delta: text },
+    });
+
+  emit(handlers, "before_provider_request", ctx);
+  t.mock.timers.tick(1_000);
+  delta("x".repeat(200));
+  assert.match(calls.messages.at(-1)!, / 1s$/);
+  t.mock.timers.tick(2_000);
+  delta("x".repeat(200));
+  assert.match(calls.messages.at(-1)!, / 3s · ~50 tok\/s$/);
+  emit(handlers, "message_end", ctx, { message: { role: "assistant", stopReason: "stop", usage: { output: 150 } } });
+  assert.match(calls.messages.at(-1)!, / 3s · ~50 tok\/s$/);
+  emit(handlers, "turn_start", ctx);
+  assert.match(calls.messages.at(-1)!, / 3s · ~50 tok\/s$/);
+
+  emit(handlers, "before_provider_request", ctx);
+  delta("x".repeat(200));
+  t.mock.timers.tick(5_000);
+  emit(handlers, "message_end", ctx, { message: { role: "assistant", stopReason: "aborted", usage: { output: 1 } } });
+  cleanup(handlers, ctx);
+
+  assert.deepEqual(entries, [{ customType: "working-indicator-rate", data: { outputTokens: 150, requestMs: 3_000 } }]);
+  const rendered = renderers.get("working-indicator-rate")(entries[0], { expanded: false }, fakeTheme());
+  assert.match(rendered.render(80).join(""), /150 tokens · 50 tok\/s/);
+});
+
+test("the live estimate learns each model's characters per token from completed messages", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 50_000 });
+  const handlers = register();
+  const { calls, ctx } = createContext();
+  emit(handlers, "session_start", ctx);
+  emit(handlers, "agent_start", ctx);
+  const message = (model: string) => ({ role: "assistant", provider: "p", model });
+  const stream = (model: string, chars: number) => {
+    emit(handlers, "message_update", ctx, {
+      message: message(model),
+      assistantMessageEvent: { type: "text_delta", delta: "x".repeat(chars) },
+    });
+    t.mock.timers.tick(1_000);
+    emit(handlers, "message_update", ctx, {
+      message: message(model),
+      assistantMessageEvent: { type: "text_delta", delta: "" },
+    });
+  };
+  const end = (model: string, output: number) =>
+    emit(handlers, "message_end", ctx, { message: { ...message(model), stopReason: "stop", usage: { output } } });
+
+  stream("a", 400);
+  assert.match(calls.messages.at(-1)!, /~100 tok\/s$/);
+  end("a", 200);
+  stream("a", 200);
+  assert.match(calls.messages.at(-1)!, /~100 tok\/s$/);
+  end("a", 100);
+  stream("b", 200);
+  assert.match(calls.messages.at(-1)!, /~50 tok\/s$/);
+  cleanup(handlers, ctx);
+});
+
+test("a run of only stopped messages records no token rate", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 50_000 });
+  const entries: Array<{ customType: string; data: unknown }> = [];
+  const handlers = register(entries);
+  const { ctx } = createContext();
+  emit(handlers, "session_start", ctx);
+  emit(handlers, "agent_start", ctx);
+  emit(handlers, "before_provider_request", ctx);
+  emit(handlers, "message_update", ctx, {
+    message: assistantMessage(),
+    assistantMessageEvent: { type: "text_delta", delta: "hi" },
+  });
+  t.mock.timers.tick(5_000);
+  emit(handlers, "message_end", ctx, { message: { role: "assistant", stopReason: "aborted", usage: { output: 1 } } });
+  cleanup(handlers, ctx);
+  assert.deepEqual(entries, []);
+});
 
 test("shutdown invalidates the local generation before cleanup", () => {
   const handlers = register();

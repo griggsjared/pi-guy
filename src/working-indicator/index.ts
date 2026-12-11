@@ -1,6 +1,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { Component } from "@earendil-works/pi-tui";
-import { formatDuration } from "../lib/format.ts";
+import { Text } from "@earendil-works/pi-tui";
+import { formatDuration, formatTokens } from "../lib/format.ts";
 import { createWorkingAnimation, SPINNER_INTERVAL_MS, WORD_INTERVAL_MS } from "./animation.ts";
 import { PromptEditor } from "./prompt-editor.ts";
 
@@ -608,6 +609,17 @@ const ALL_WORDS = [...THINKING_WORDS, ...WRITING_WORDS, ...WAITING_WORDS, ...Obj
 const TOOL_BUCKET_PREFIX = "tool:";
 
 const WORKING_WIDGET_KEY = "working-indicator";
+const RATE_ENTRY_TYPE = "working-indicator-rate";
+// Providers report output tokens only when a message ends, so the live rate
+// guesses tokens from streamed characters until a model's own ratio is known.
+const DEFAULT_CHARS_PER_TOKEN = 4;
+// Shorter windows give wild rates from a few buffered chunks.
+const MIN_RATE_WINDOW_MS = 1000;
+
+interface RateEntry {
+  outputTokens: number;
+  requestMs: number;
+}
 
 // Timers live in a process-global registry, not per-instance state: a runtime
 // detached by /reload stops receiving events, so a timer created in the gap
@@ -651,6 +663,31 @@ export default function (pi: ExtensionAPI) {
   let currentTool: string | undefined;
   const activeTools = new Set<string>();
   const lastWordIndexByBucket: Record<string, number> = {};
+  let requestStartedAt = 0;
+  let streamStartedAt = 0;
+  let streamedChars = 0;
+  let streamModel = "";
+  let runOutputTokens = 0;
+  let runRequestMs = 0;
+  let lastEstimatedRate = 0;
+  const streamTotalsByModel = new Map<string, { chars: number; tokens: number }>();
+
+  const resetRate = () => {
+    requestStartedAt = 0;
+    streamStartedAt = 0;
+    streamedChars = 0;
+    runOutputTokens = 0;
+    runRequestMs = 0;
+    lastEstimatedRate = 0;
+  };
+
+  pi.registerEntryRenderer<RateEntry>(RATE_ENTRY_TYPE, (entry, _options, theme) => {
+    const outputTokens = entry.data?.outputTokens;
+    const requestMs = entry.data?.requestMs;
+    if (typeof outputTokens !== "number" || typeof requestMs !== "number" || requestMs <= 0) return undefined;
+    const rate = Math.round(outputTokens / (requestMs / 1000));
+    return new Text(theme.fg("dim", `${formatTokens(outputTokens)} tokens · ${rate} tok/s`), 1, 0);
+  });
 
   const bucketFor = (phase: Phase, tool: string | undefined): string =>
     phase === "tooling"
@@ -710,7 +747,16 @@ export default function (pi: ExtensionAPI) {
         lastSpinnerFrame = spinner;
         ctx.ui.setWorkingIndicator({ frames: [spinner], intervalMs: SPINNER_INTERVAL_MS });
       }
-      const workingMessage = `${message} ${ctx.ui.theme.fg("dim", formatDuration(elapsed))}`;
+      let suffix = formatDuration(elapsed);
+      const streamMs = Date.now() - streamStartedAt;
+      if (streamStartedAt > 0 && streamMs >= MIN_RATE_WINDOW_MS) {
+        const totals = streamTotalsByModel.get(streamModel);
+        const charsPerToken = totals ? totals.chars / totals.tokens : DEFAULT_CHARS_PER_TOKEN;
+        const rate = Math.round(streamedChars / charsPerToken / (streamMs / 1000));
+        if (rate > 0) lastEstimatedRate = rate;
+      }
+      if (lastEstimatedRate > 0) suffix += ` · ~${lastEstimatedRate} tok/s`;
+      const workingMessage = `${message} ${ctx.ui.theme.fg("dim", suffix)}`;
       if (workingMessage !== lastWorkingMessage) {
         lastWorkingMessage = workingMessage;
         ctx.ui.setWorkingMessage(workingMessage);
@@ -739,7 +785,15 @@ export default function (pi: ExtensionAPI) {
 
   pi.on("message_update", (event) => {
     if (event.message.role !== "assistant") return;
-    switch (event.assistantMessageEvent.type) {
+    const assistantEvent = event.assistantMessageEvent;
+    if ("delta" in assistantEvent) {
+      if (streamStartedAt === 0) {
+        streamStartedAt = Date.now();
+        streamModel = `${event.message.provider}/${event.message.model}`;
+      }
+      streamedChars += assistantEvent.delta.length;
+    }
+    switch (assistantEvent.type) {
       case "thinking_start":
       case "thinking_delta":
       case "thinking_end":
@@ -756,6 +810,29 @@ export default function (pi: ExtensionAPI) {
         currentPhase = "tooling";
         break;
     }
+    renderWorkingMessage?.();
+  });
+
+  pi.on("message_end", (event) => {
+    if (event.message.role !== "assistant") return;
+    const { stopReason, usage } = event.message;
+    // Stopped or failed messages may lack the provider's final token count.
+    const completed = stopReason !== "aborted" && stopReason !== "error";
+    const requestMs = Date.now() - requestStartedAt;
+    if (completed && requestStartedAt > 0 && requestMs > 0 && usage.output > 0) {
+      runOutputTokens += usage.output;
+      runRequestMs += requestMs;
+    }
+    if (completed && streamedChars > 0 && usage.output > 0) {
+      const totals = streamTotalsByModel.get(streamModel) ?? { chars: 0, tokens: 0 };
+      streamTotalsByModel.set(streamModel, {
+        chars: totals.chars + streamedChars,
+        tokens: totals.tokens + usage.output,
+      });
+    }
+    requestStartedAt = 0;
+    streamStartedAt = 0;
+    streamedChars = 0;
     renderWorkingMessage?.();
   });
 
@@ -782,6 +859,8 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.on("before_provider_request", () => {
+    // Timing the final rate from the request counts hidden reasoning time too.
+    requestStartedAt = Date.now();
     currentPhase = "waiting";
     renderWorkingMessage?.();
   });
@@ -793,6 +872,10 @@ export default function (pi: ExtensionAPI) {
 
   pi.on("agent_settled", (_event, ctx) => {
     if (runtimeGeneration === undefined || !isCurrentWorkingGeneration(runtimeGeneration) || !ctx.isIdle()) return;
+    if (runOutputTokens > 0) {
+      pi.appendEntry<RateEntry>(RATE_ENTRY_TYPE, { outputTokens: runOutputTokens, requestMs: runRequestMs });
+    }
+    resetRate();
     workingRunId++;
     clearAllWorkingTimers();
     renderWorkingMessage = undefined;
@@ -809,6 +892,7 @@ export default function (pi: ExtensionAPI) {
     clearAllWorkingTimers();
     renderWorkingMessage = undefined;
     startedAt = 0;
+    resetRate();
     ctx.ui.setWidget(WORKING_WIDGET_KEY, undefined);
     ctx.ui.setWorkingMessage();
     ctx.ui.setWorkingIndicator();
@@ -878,6 +962,7 @@ export default function (pi: ExtensionAPI) {
     currentPhase = "thinking";
     currentTool = undefined;
     activeTools.clear();
+    resetRate();
     startedAt = Date.now();
     ctx.ui.setWorkingMessage();
     ctx.ui.setWorkingIndicator();
