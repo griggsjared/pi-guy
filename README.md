@@ -51,7 +51,7 @@ Ask Pi: “Ask me which approach to use before implementing it.”
 
 ### Backlog
 
-`backlog` keeps a list of out-of-scope problems and follow-ups for each working folder. The agent suggests items in its reply and adds, edits, or removes them only after you agree. Lists live in Pi's agent folder, so nothing is written to the project.
+`backlog` keeps a list of out-of-scope problems and follow-ups for each working folder. The agent suggests items in its reply and adds, edits, or removes them only after you agree. Lists live in Pi's agent folder, so nothing is written to the project — unless the folder has a notes folder (`.notes/`, or the legacy `_notes/`), in which case its list is `BACKLOG.md` inside that notes folder and items already in the agent folder merge there on the next write.
 
 Ask Pi: “Add that to the backlog for starbase.”
 
