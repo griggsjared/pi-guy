@@ -23,14 +23,16 @@ import { waitFor } from "../helpers/wait.ts";
 import { responseEvent } from "./fake-child.ts";
 import { AGENT, makeTool, cleanupChildren, customProfilePicker, renderAtWidth, renderText } from "./helpers.ts";
 
-test("subagent status includes compact model and effort", async () => {
+test("subagent status includes compact model and effort and marks fast jobs only in the UI", async () => {
   const registry = createJobRegistry();
-  registry.add("scout", "running task", undefined, {
+  const runningId = registry.add("scout", "running task", undefined, {
     model: "openai-codex/gpt-5.6-luna",
     thinkingLevel: "minimal",
     profile: "primary",
   });
+  registry.updateLive(runningId, { fast: true });
   const id = registry.add("worker", "task");
+  registry.updateLive(id, { fast: true });
   registry.complete(id, {
     agent: "worker",
     task: "task",
@@ -45,8 +47,19 @@ test("subagent status includes compact model and effort", async () => {
   const result = await tool.execute("call1", {}, undefined, undefined, {} as never);
   const text = (result.content[0] as { text: string }).text;
   assert.doesNotMatch(text, /profile/i);
-  assert.match(text, /⊙ #1 scout .*openai-codex\/gpt-5\.6-luna:minimal/);
-  assert.match(text, /openai-codex\/gpt-5\.6-luna:high/);
+  assert.match(text, /⊙ #1 scout .*openai-codex\/gpt-5\.6-luna:minimal\)/);
+  assert.match(text, /openai-codex\/gpt-5\.6-luna:high\)/);
+
+  const theme = createTaggedTheme() as never;
+  const options = { expanded: false, isPartial: false };
+  const list = renderAtWidth(tool.renderResult!(result, options, theme, {} as never), 200);
+  assert.ok(list.includes(":minimal[/muted][warning] f[/warning]"));
+  assert.ok(list.includes(":high[/muted][warning] f[/warning]"));
+
+  const detail = await tool.execute("call2", { jobId: id }, undefined, undefined, {} as never);
+  assert.match(detail.details.text, /Usage: 1 turn openai-codex\/gpt-5\.6-luna:high$/m);
+  const rendered = renderText(tool.renderResult!(detail, options, theme, { args: { jobId: id } } as never));
+  assert.ok(rendered.includes(":high[/dim][warning] f[/warning]"));
 });
 
 test("subagent status with a jobId appends bounded incremental events", async () => {

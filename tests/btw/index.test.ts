@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { AssistantMessage, Context } from "@earendil-works/pi-ai";
-import { initTheme } from "@earendil-works/pi-coding-agent";
+import { createEventBus, initTheme } from "@earendil-works/pi-coding-agent";
 import type {
   ExtensionAPI,
   ExtensionCommandContext,
@@ -107,7 +107,9 @@ function harness(history: SessionMessageEntry["message"][] = []) {
   }));
   const originalEntries = structuredClone(entries);
   const model = { provider: "test-router", id: "virtual" };
+  const events = createEventBus();
   btw({
+    events,
     on: (_event: string, callback: () => void) => {
       shutdown = callback;
     },
@@ -170,6 +172,8 @@ function harness(history: SessionMessageEntry["message"][] = []) {
     },
   } as unknown as ExtensionCommandContext;
   return {
+    events,
+    ctx,
     start: (question: string) => handler(question, ctx),
     input: (key: string) => modal.handleInput(key),
     render: (width: number) => modal.render(width),
@@ -287,6 +291,10 @@ test("registry requests isolate all system state while retaining context and suc
     { role: "custom", customType: "context", content: "legitimate extension context", display: false, timestamp: 5 },
   ] as unknown as SessionMessageEntry["message"][];
   const h = harness(history);
+  const prepared: number[] = [];
+  h.events.on("btw:before-request", (data) => {
+    if ((data as { ctx: ExtensionCommandContext }).ctx === h.ctx) prepared.push(h.requests.length);
+  });
   const running = h.start("side question");
   assert.equal(h.requests.length, 1);
   const first = h.requests[0]!;
@@ -317,6 +325,7 @@ test("registry requests isolate all system state while retaining context and suc
   h.input("follow-up");
   h.input("\r");
   assert.equal(h.requests.length, 2);
+  assert.deepEqual(prepared, [0, 1]);
   const second = h.requests[1]!;
   assert.equal(second.model, h.model);
   assert.equal(second.context.systemPrompt, first.context.systemPrompt);

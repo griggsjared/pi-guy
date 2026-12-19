@@ -43,6 +43,7 @@ export interface Job {
   model?: string;
   thinkingLevel?: string;
   profile?: string;
+  fast?: boolean;
   cancellationReason?: CancellationReason;
   pendingQuestions: PendingQuestion[];
   steps: JobStep[];
@@ -72,6 +73,7 @@ export interface JobRegistry {
   updateLive(
     id: number,
     live: {
+      fast?: boolean;
       text?: string;
       progress?: string;
       usage?: SubagentUsage;
@@ -222,6 +224,7 @@ export function createJobRegistry(options: { now?: () => number } = {}) {
   const updateLive = (
     id: number,
     live: {
+      fast?: boolean;
       text?: string;
       progress?: string;
       usage?: SubagentUsage;
@@ -232,6 +235,7 @@ export function createJobRegistry(options: { now?: () => number } = {}) {
   ): void => {
     const job = jobs.get(id);
     if (!job) return;
+    if (live.fast !== undefined) job.fast = live.fast;
     if (live.text !== undefined) job.text = live.text;
     if (live.progress !== undefined) job.progress = live.progress;
     if (live.usage) job.usage = withEarlierUsage(id, live.usage);

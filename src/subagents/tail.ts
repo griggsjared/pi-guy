@@ -173,6 +173,13 @@ export class SubagentTail implements Component {
     }
   }
 
+  private usageLine(job: Job | undefined): string {
+    if (!job) return "";
+    const usage = formatUsageStats(job.usage, job.model, job.thinkingLevel);
+    if (!usage) return "";
+    return this.theme.fg("dim", `Usage: ${usage}`) + (job.fast ? this.theme.fg("warning", " f") : "");
+  }
+
   private poll(): void {
     if (this.disposed || this.unavailable) return;
     try {
@@ -209,7 +216,7 @@ export class SubagentTail implements Component {
               .map((step) => `${step.id}:${formatStepTiming(step, now)}:${step.summary}`)
               .join("\n")
           : "";
-      const usage = job ? formatUsageStats(job.usage, job.model, job.thinkingLevel) : "";
+      const usage = this.usageLine(job);
       const liveChanged =
         job?.status !== this.lastStatus ||
         job?.progress !== this.lastProgress ||
@@ -296,8 +303,8 @@ export class SubagentTail implements Component {
         : this.theme.fg("error", "Job is no longer available."),
     ];
     if (job?.title) lines.push(this.theme.fg("dim", `Title: ${normalizeLine(job.title)}`));
-    const usage = job ? formatUsageStats(job.usage, job.model, job.thinkingLevel) : "";
-    if (usage) lines.push(this.theme.fg("dim", `Usage: ${usage}`));
+    const usage = this.usageLine(job);
+    if (usage) lines.push(usage);
 
     const activeSteps = job?.status === "running" ? job.steps.filter((step) => step.endedAt === undefined) : [];
     if (activeSteps.length > 0) {

@@ -385,7 +385,7 @@ test("never clips balance mid-number on narrow footers", () => {
   }
 });
 
-test("renders the subagent profile inline, hides the Cursor status, and reflects updates without duplicating job rows", () => {
+test("shows fast mode and the profile inline, hides Cursor status, and keeps other rows separate", () => {
   let rendered: any;
   const statuses = new Map([
     ["subagents", "jobs:1 running"],
@@ -404,10 +404,12 @@ test("renders the subagent profile inline, hides the Cursor status, and reflects
     assert.match(absent[0], /^ \[p\] model high 1k\/200k/);
     assert.doesNotMatch(absent[0], /s:/);
     assert.deepEqual(absent.slice(1), [" other status ", " jobs:1 running "]);
+    statuses.set("fast-mode", "f");
     statuses.set("subagent-profile", "review");
     const active = rendered.render(120);
-    assert.match(active[0], /^ \[p\] model high s:review 1k\/200k/);
+    assert.match(active[0], /^ \[p\] model high f s:review 1k\/200k/);
     assert.deepEqual(active.slice(1), [" other status ", " jobs:1 running "]);
+    statuses.delete("fast-mode");
     statuses.set("subagent-profile", "implement");
     const updated = rendered.render(120);
     assert.match(updated[0], /^ \[p\] model high s:implement 1k\/200k/);
@@ -588,6 +590,8 @@ test("renders ANSI-themed footer within a narrow width and disposes its timer", 
     const wide = rendered.render(120)[0].replace(/\x1b\[[0-9;]*m/g, "");
     assert.match(wide, /^ a-very-long-model-name s:a-very-long-selected-profile-name 1k\/1m {2,}42% openai-codex $/);
     assert.equal(wide.length, 120);
+    statuses.set("fast-mode", ansi("warning", "f"));
+    assert.ok(rendered.render(120)[0].includes(` ${ansi("warning", "f")}`));
     contextTokens = 199_500;
     assert.match(rendered.render(120)[0], /\x1b\[31m200k\/1m\x1b\[0m/);
     contextTokens = 1_250_000;

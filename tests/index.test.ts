@@ -12,6 +12,7 @@ import askUser from "../src/ask-user/index.ts";
 import backlog from "../src/backlog/index.ts";
 import btw from "../src/btw/index.ts";
 import context from "../src/context/index.ts";
+import fastMode from "../src/fast-mode/index.ts";
 import githubPr from "../src/github-pr/index.ts";
 import header from "../src/header/index.ts";
 import entry from "../src/index.ts";
@@ -28,6 +29,7 @@ const FACTORIES = [
   backlog,
   btw,
   context,
+  fastMode,
   githubPr,
   header,
   statusline,

@@ -122,10 +122,11 @@ type StatusLine =
       jobId: number;
       agent: string;
       meta: string;
+      fast?: boolean;
       label: string;
       progress?: string;
     }
-  | { kind: "field"; label: string; value: string }
+  | { kind: "field"; label: string; value: string; fast?: boolean }
   | { kind: "output"; color: "toolOutput" | "error"; text: string }
   | { kind: "question"; id: string; text: string }
   | { kind: "step"; text: string }
@@ -260,14 +261,17 @@ function renderStatusSections(lines: StatusLine[], theme: Theme): Component {
             return (
               theme.fg(line.color, `${line.icon} `) +
               theme.fg("accent", `#${line.jobId} ${line.agent}`) +
-              theme.fg("muted", ` (${line.meta})`) +
+              (line.fast === true
+                ? theme.fg("muted", ` (${line.meta}`) + theme.fg("warning", " f") + theme.fg("muted", ")")
+                : theme.fg("muted", ` (${line.meta})`)) +
               theme.fg("dim", `: ${line.label}`) +
               (line.progress === undefined ? "" : theme.fg("muted", ` — ${line.progress}`))
             );
           case "field":
             return (
               theme.fg("muted", `${line.label}:`) +
-              theme.fg(fieldValueColor(line.label, line.value), line.value ? ` ${line.value}` : "")
+              theme.fg(fieldValueColor(line.label, line.value), line.value ? ` ${line.value}` : "") +
+              (line.fast === true ? theme.fg("warning", " f") : "")
             );
           case "output":
             return line.text
@@ -350,6 +354,7 @@ function jobLines(job: StatusJob, now: number): StatusLine[] {
         jobId: job.id,
         agent: job.agent,
         meta: `${formatLocalTime(job.startTime)} · ${elapsed}${metadata ? ` ${metadata}` : ""}`,
+        ...(job.fast ? { fast: true } : {}),
         label: jobLabel(job),
         ...(progress ? { progress } : {}),
       },
@@ -366,6 +371,7 @@ function jobLines(job: StatusJob, now: number): StatusLine[] {
       jobId: job.id,
       agent: job.agent,
       meta: `${formatLocalTime(job.startTime)} · ${duration}${metadata ? ` ${metadata}` : ""}`,
+      ...(job.fast ? { fast: true } : {}),
       label: jobLabel(job),
     },
   ];
@@ -402,7 +408,7 @@ function detailedLines(job: Job, now: number, brief = false): StatusLine[] {
     lines.push({ kind: "field", label: "Started", value: formatLocalTime(job.startTime) });
     if (job.endTime !== undefined)
       lines.push({ kind: "field", label: "Finished", value: formatLocalTime(job.endTime) });
-    if (metadata) lines.push({ kind: "field", label: "Usage", value: metadata });
+    if (metadata) lines.push({ kind: "field", label: "Usage", value: metadata, ...(job.fast ? { fast: true } : {}) });
   }
   if (job.pendingQuestions.length > 0) {
     lines.push({ kind: "field", label: `Waiting for parent (${job.pendingQuestions.length})`, value: "" });

@@ -12,6 +12,8 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { CURSOR_MARKER, Key, matchesKey, truncateToWidth } from "@earendil-works/pi-tui";
 import { boxed } from "../lib/box.ts";
 import { DRAWER_OVERLAY_OPTIONS, drawerRows } from "../lib/drawer.ts";
+import { BTW_BEFORE_REQUEST_EVENT } from "../lib/events.ts";
+import type { BtwBeforeRequest } from "../lib/events.ts";
 
 const SYSTEM_PROMPT =
   "You are answering a side question about the current conversation. Answer the question directly and concisely. Do not continue the main task, call tools, or propose changes unless the question explicitly asks for them.";
@@ -198,6 +200,7 @@ export default function (pi: ExtensionAPI) {
               if (operation.controller.signal.aborted || active !== operation || operation.generation !== generation)
                 return;
               messages.push({ role: "user", content: [{ type: "text", text: nextQuestion }], timestamp: Date.now() });
+              pi.events.emit(BTW_BEFORE_REQUEST_EVENT, { ctx } satisfies BtwBeforeRequest);
               const response = await ctx.modelRegistry
                 .streamSimple(
                   model,

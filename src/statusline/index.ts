@@ -9,6 +9,7 @@ import { decodeUsageStatus, USAGE_STATUS_KEY } from "../lib/usage-status.ts";
 import type { UsageStatus } from "../lib/usage-status.ts";
 
 const MODES_STATUS_KEY = "modes";
+const FAST_MODE_STATUS_KEY = "fast-mode";
 // Must match PROFILE_ENTRY_TYPE in src/subagents/constants.ts, which sets this status.
 const SUBAGENT_PROFILE_STATUS_KEY = "subagent-profile";
 const BLACKHOLE_STATUS_KEY = "blackhole";
@@ -106,6 +107,9 @@ export default function (pi: ExtensionAPI) {
             line += theme.fg("success", ` ${ctx.thinkingLevel}`);
           }
 
+          const fastMode = statuses.get(FAST_MODE_STATUS_KEY);
+          if (fastMode) line += ` ${fastMode}`;
+
           const profile = statuses.get(SUBAGENT_PROFILE_STATUS_KEY);
           if (profile) {
             line += theme.fg("accent", ` s:${profile}`);
@@ -171,6 +175,7 @@ export default function (pi: ExtensionAPI) {
             .filter(
               ([key]) =>
                 key !== MODES_STATUS_KEY &&
+                key !== FAST_MODE_STATUS_KEY &&
                 key !== SUBAGENT_PROFILE_STATUS_KEY &&
                 key !== USAGE_STATUS_KEY &&
                 key !== CURSOR_STATUS_KEY &&

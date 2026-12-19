@@ -6,7 +6,7 @@ import { EMPTY_USAGE } from "../../src/subagents/constants.ts";
 import { createJobRegistry } from "../../src/subagents/registry.ts";
 import { registerStatusCommands } from "../../src/subagents/status-tools.ts";
 import { captureCommands } from "../helpers/pi.ts";
-import { fakeTheme } from "../helpers/theme.ts";
+import { fakeTheme, taggedTheme } from "../helpers/theme.ts";
 import { renderText } from "./helpers.ts";
 
 test("paused tail keeps its event in view as steps and retained history change", (t) => {
@@ -98,7 +98,7 @@ test("/subagent-tail opens a live overlay and follows new events", async (t) => 
   t.mock.timers.enable({ apis: ["Date", "setInterval"], now: new Date(2026, 0, 2, 12, 34, 53).getTime() });
   const registry = createJobRegistry();
   const id = registry.add("scout", "running task", "Tail title", {
-    model: "opencode-go/x",
+    model: "openai-codex/gpt-6.3-astra",
     thinkingLevel: "high",
   });
   registry.recordStep(id, { phase: "start", id: "read-1", kind: "tool", summary: "read" });
@@ -132,6 +132,7 @@ test("/subagent-tail opens a live overlay and follows new events", async (t) => 
   let overlayOptions: unknown;
   let renderRequests = 0;
   const terminal = { rows: 40, columns: 100 };
+  const theme = fakeTheme();
   const custom = (
     factory: (
       tui: { requestRender: () => void; terminal: { rows: number } },
@@ -150,7 +151,7 @@ test("/subagent-tail opens a live overlay and follows new events", async (t) => 
             renderRequests += 1;
           },
         },
-        fakeTheme(),
+        theme,
         {},
         () => resolve(),
       );
@@ -174,10 +175,10 @@ test("/subagent-tail opens a live overlay and follows new events", async (t) => 
   assert.match(renderText(component), /Subagent #1 scout/);
   assert.match(renderText(component), /Task: running task/);
   assert.match(renderText(component), /Title: Tail title/);
-  assert.match(renderText(component), /Usage: opencode-go\/x:high/);
+  assert.match(renderText(component), /Usage: openai-codex\/gpt-6\.3-astra:high/);
   registry.updateLive(id, { usage: { ...EMPTY_USAGE, turns: 2, input: 1500 } });
   t.mock.timers.tick(250);
-  assert.match(renderText(component), /Usage: 2 turns ↑1\.5k opencode-go\/x:high/);
+  assert.match(renderText(component), /Usage: 2 turns ↑1\.5k openai-codex\/gpt-6\.3-astra:high/);
   assert.match(renderText(component), /started/);
   assert.match(renderText(component), /\[2\] 12:34:56 result\s+read success: one · 2 lines · 3s/);
   assert.doesNotMatch(renderText(component), /content/);
@@ -250,6 +251,17 @@ test("/subagent-tail opens a live overlay and follows new events", async (t) => 
   assert.match(renderText(component), /History dropped before event/);
   component.handleInput!("\x1b[F");
   assert.match(renderText(component), /replacement 104/);
+
+  const beforeFast = renderRequests;
+  registry.updateLive(id, { fast: true });
+  t.mock.timers.tick(250);
+  assert.ok(renderRequests > beforeFast);
+  theme.fg = taggedTheme().fg;
+  assert.ok(
+    renderText(component).includes(
+      "[dim]Usage: 2 turns ↑1.5k openai-codex/gpt-6.3-astra:high[/dim][warning] f[/warning]",
+    ),
+  );
 
   component.handleInput!("q");
   await pending;

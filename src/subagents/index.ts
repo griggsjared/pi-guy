@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
-import { PROVIDER_USAGE_REQUEST_EVENT } from "../lib/events.ts";
-import type { ProviderUsageRequest } from "../lib/events.ts";
+import { FAST_MODE_REQUEST_EVENT, PROVIDER_USAGE_REQUEST_EVENT } from "../lib/events.ts";
+import type { FastModeRequest, ProviderUsageRequest } from "../lib/events.ts";
 import { isFeatureEnabled } from "../lib/settings.ts";
 import { discoverAgents, loadSubagentSettings, OFF_PROFILE_NAME, resolveExtensionPaths } from "./agents.ts";
 import type { SubagentSettings } from "./agents.ts";
@@ -19,6 +19,7 @@ import {
   registerStatusCommands,
 } from "./status-tools.ts";
 import { createSubagentTool } from "./tools.ts";
+import type { ResolveFastModel } from "./types.ts";
 
 function restoreActiveProfile(entries: readonly unknown[], settings: SubagentSettings): string | undefined {
   const models = new Set<string>();
@@ -67,6 +68,21 @@ export default async function (pi: ExtensionAPI) {
   let activeProfile = restoreActiveProfile([], settings);
   let lastUiContext: UiContext | undefined;
 
+  const resolveFastModel: ResolveFastModel = (ctx, { model, fast, thinkingLevel }) => {
+    if (!model) return undefined;
+    let fastModel: string | undefined;
+    pi.events.emit(FAST_MODE_REQUEST_EVENT, {
+      ctx,
+      model,
+      fast,
+      thinkingLevel,
+      reply: (target) => {
+        fastModel = target;
+      },
+    } satisfies FastModeRequest);
+    return fastModel;
+  };
+
   const profileDeps = {
     settings,
     discover: () => discoverAgents(agentsDir),
@@ -76,6 +92,7 @@ export default async function (pi: ExtensionAPI) {
       if (lastUiContext?.hasUI) lastUiContext.ui.setStatus(PROFILE_ENTRY_TYPE, activeProfile);
     },
     needsConfirmation: () => activeProfile === undefined,
+    resolveFastModel,
     requestUsage: (provider: string, theme: Theme) =>
       new Promise<string | undefined>((resolve) =>
         pi.events.emit(PROVIDER_USAGE_REQUEST_EVENT, {
@@ -111,6 +128,10 @@ export default async function (pi: ExtensionAPI) {
       activeTickers,
       bridgeExtensionPath: join(__dirname, "child-bridge.ts"),
       extensionPaths,
+      fastMode: {
+        resolveFastModel,
+        extensionPaths: [...extensionPaths, join(__dirname, "..", "fast-mode", "index.ts")],
+      },
       onUiContext: ({ hasUI, ui }) => {
         // Only hasUI/ui are used later; keep just that subset so the full
         // context isn't pinned for the session.

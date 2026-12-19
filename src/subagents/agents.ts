@@ -12,6 +12,7 @@ const THINKING_LEVELS = new Set(["off", "minimal", "low", "medium", "high", "xhi
 export interface AgentSettings {
   model?: string;
   thinkingLevel?: string;
+  fast?: boolean;
   inactivityTimeoutMs?: number;
 }
 
@@ -30,6 +31,7 @@ export interface AgentConfig {
   description: string;
   model?: string;
   thinkingLevel?: string;
+  fast?: boolean;
   tools?: string[];
   systemPrompt: string;
   inactivityTimeoutMs?: number;
@@ -58,6 +60,7 @@ function parseAgentSettings(value: unknown): AgentSettings {
   return {
     ...(validModel(settings.model) ? { model: settings.model } : {}),
     ...(validThinkingLevel(settings.thinkingLevel) ? { thinkingLevel: settings.thinkingLevel } : {}),
+    ...(typeof settings.fast === "boolean" ? { fast: settings.fast } : {}),
     ...(validInactivityTimeout(settings.inactivityTimeoutMs)
       ? { inactivityTimeoutMs: settings.inactivityTimeoutMs }
       : {}),
@@ -109,7 +112,7 @@ function parseProfile(value: unknown): SubagentProfile | undefined {
   if (config.agents && typeof config.agents === "object" && !Array.isArray(config.agents)) {
     for (const [name, settings] of Object.entries(config.agents)) {
       const parsed = parseAgentSettings(settings);
-      if (parsed.model || parsed.thinkingLevel || parsed.inactivityTimeoutMs !== undefined) agents[name] = parsed;
+      if (Object.keys(parsed).length > 0) agents[name] = parsed;
     }
   }
   return { defaults: parseAgentSettings(config.defaults), agents };
@@ -164,7 +167,7 @@ export function resolveAgentSettings(
       Object.keys(settings.profiles).length === 1 &&
       Object.hasOwn(settings.profiles, SESSION_PROFILE_NAME))
   ) {
-    return { ...agent, model: undefined, thinkingLevel: agent.thinkingLevel };
+    return { ...agent, model: undefined, fast: undefined };
   }
   const profile = getSubagentProfile(settings, profileName);
   const local = profile.agents[agent.name] ?? {};
@@ -172,6 +175,7 @@ export function resolveAgentSettings(
     ...agent,
     model: local.model ?? agent.model ?? profile.defaults.model,
     thinkingLevel: local.thinkingLevel ?? agent.thinkingLevel ?? profile.defaults.thinkingLevel,
+    fast: local.fast ?? profile.defaults.fast,
     inactivityTimeoutMs: local.inactivityTimeoutMs ?? agent.inactivityTimeoutMs ?? profile.defaults.inactivityTimeoutMs,
   };
 }

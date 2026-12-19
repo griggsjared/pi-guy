@@ -111,7 +111,7 @@ test("extension selects profiles explicitly and uses the headless fallback", asy
 
   const profiles = {
     primary: { defaults: { model: "primary/model" }, agents: {} },
-    backup: { defaults: { model: "backup/model" }, agents: { scout: { thinkingLevel: "medium" } } },
+    backup: { defaults: { model: "backup/model", fast: true }, agents: { scout: { thinkingLevel: "medium" } } },
   };
   const switchesToSession = { profile: SESSION_PROFILE_NAME, model: "p/next", thinking: "high" };
   const keepsBackup = { profile: "backup", model: "backup/model", thinking: "medium" };
@@ -130,11 +130,13 @@ test("extension selects profiles explicitly and uses the headless fallback", asy
     history?: unknown[];
     initial?: string;
     live?: boolean;
+    fastOnLaunch?: boolean;
     picker?: boolean;
     modelSwitch?: { profile: string; model: string; thinking: string; picker?: boolean };
   }> = [
     {
-      name: "sole session",
+      name: "sole session inherits fast mode on resume",
+      fastOnLaunch: false,
       mode: "print",
       profiles: {},
       profile: SESSION_PROFILE_NAME,
@@ -255,7 +257,8 @@ test("extension selects profiles explicitly and uses the headless fallback", asy
       picker: true,
     },
     {
-      name: "same model history keeps the restored profile",
+      name: "same model history keeps the restored profile and its fast override on resume",
+      fastOnLaunch: true,
       mode: "tui",
       profiles,
       history: [model("b"), model("a"), choice("backup"), model("a")],
@@ -332,8 +335,15 @@ test("extension selects profiles explicitly and uses the headless fallback", asy
       const notices: string[] = [];
       const profileNotes: string[] = [];
       let completions = 0;
+      let completedFast: boolean | undefined;
+      let sessionFast = false;
       const pi = {
-        events: { on: () => {}, emit: () => {} },
+        events: {
+          on: () => {},
+          emit(channel: string, request: { model: string; fast?: boolean; reply: (model: string) => void }) {
+            if (channel === "fast-mode:request" && (request.fast ?? sessionFast)) request.reply(request.model);
+          },
+        },
         registerFlag: (name: string, options: { type: string }) => flags.push([name, options.type]),
         getFlag: (name: string) => (name === "subagent-profile" ? entry.flag : undefined),
         registerTool: (tool: ReturnType<typeof createSubagentTool>) => tools.set(tool.name, tool),
@@ -344,9 +354,12 @@ test("extension selects profiles explicitly and uses the headless fallback", asy
         registerMessageRenderer: () => {},
         on,
         appendEntry: entries.fn,
-        sendMessage: (message: { customType: string; content: string }) => {
+        sendMessage: (message: { customType: string; content: string; details?: { fast?: boolean } }) => {
           if (message.customType === PROFILE_ENTRY_TYPE) profileNotes.push(message.content);
-          if (message.customType === "subagents") completions += 1;
+          if (message.customType === "subagents") {
+            completions += 1;
+            completedFast = message.details?.fast;
+          }
         },
       } as unknown as ExtensionAPI;
       const ctx = {
@@ -369,7 +382,10 @@ test("extension selects profiles explicitly and uses the headless fallback", asy
           notify: (text: string) => notices.push(text),
           custom: customProfilePicker((component) => {
             titles.push(renderText(component).split("\n")[0]!.trimEnd());
-            if (/→ backup/.test(renderText(component))) component.handleInput!("\x1b[A");
+            if (/→ backup/.test(renderText(component))) {
+              assert.match(renderText(component), /scout +backup\/model +medium fast/);
+              component.handleInput!("\x1b[A");
+            }
             component.handleInput!("\r");
           }),
           setWidget: () => {},
@@ -423,6 +439,24 @@ test("extension selects profiles explicitly and uses the headless fallback", asy
         children[0]!.stdout.emit("data", Buffer.from(endEvent("done")));
         children[0]!.finish(0);
         await waitFor(() => completions === 1);
+        if (entry.fastOnLaunch !== undefined) {
+          const extension = join(dir, "src", "fast-mode", "index.ts");
+          assert.equal(args.includes(extension), entry.fastOnLaunch);
+          const env = calls[0]!.options.env as NodeJS.ProcessEnv;
+          assert.equal(env.PI_GUY_FAST_MODEL, entry.fastOnLaunch ? entry.model : undefined);
+          assert.equal(!!completedFast, entry.fastOnLaunch);
+
+          sessionFast = !entry.fastOnLaunch;
+          const resume = tools.get("subagent_resume")!;
+          await resume.execute("resume", { jobId: 1, message: "Continue" } as never, undefined, undefined, ctx);
+          await waitFor(() => calls.length === 2);
+          assert.ok(calls[1]!.args.includes(extension));
+          assert.equal((calls[1]!.options.env as NodeJS.ProcessEnv).PI_GUY_FAST_MODEL, entry.model);
+          children[1]!.stdout.emit("data", Buffer.from(endEvent("done")));
+          children[1]!.finish(0);
+          await waitFor(() => completions === 2);
+          assert.equal(completedFast, true);
+        }
         const after = entry.modelSwitch;
         if (after) {
           const beforeTitles = [...titles];
@@ -507,12 +541,17 @@ test("extension selects profiles explicitly and uses the headless fallback", asy
           assert.deepEqual(statuses.calls, beforeInvalid);
           await command.handler("", ctx as unknown as ExtensionCommandContext);
           assert.deepEqual(statuses.calls.at(-1), [PROFILE_ENTRY_TYPE, "primary"]);
+          await writeFile(
+            join(settingsDir, "pi-guy.json"),
+            JSON.stringify({ subagents: { profiles }, "fast-mode": { enabled: false } }),
+          );
           await shortcuts.get("ctrl+shift+l")!.handler({
             ...ctx,
             ui: {
               ...ctx.ui,
               custom: customProfilePicker((component) => {
                 component.handleInput!("\x1b[B");
+                assert.match(renderText(component), /scout +backup\/model +medium *$/m);
                 component.handleInput!("\r");
               }),
             },

@@ -10,12 +10,15 @@ import {
   visibleWidth,
 } from "@earendil-works/pi-tui";
 import type { Component } from "@earendil-works/pi-tui";
+import { isFeatureEnabled } from "../lib/settings.ts";
 import { OFF_PROFILE_NAME, resolveAgentSettings, SESSION_PROFILE_NAME } from "./agents.ts";
 import type { AgentConfig, SubagentSettings } from "./agents.ts";
 import { PROFILE_ENTRY_TYPE } from "./constants.ts";
+import type { ResolveFastModel } from "./types.ts";
 
 export interface ProfileCommandDeps {
   settings: SubagentSettings;
+  resolveFastModel?: ResolveFastModel;
   discover: () => Promise<AgentConfig[]>;
   getActiveProfile: () => string | undefined;
   setActiveProfile: (name: string) => void;
@@ -38,6 +41,8 @@ export async function chooseProfile(
   ];
   const current = profiles.getActiveProfile();
   const agents = await profiles.discover();
+  const resolveFastModel =
+    profiles.resolveFastModel && (await isFeatureEnabled("fast-mode")) ? profiles.resolveFastModel : undefined;
   const parentModel = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined;
   const name = await ctx.ui.custom<string | undefined>((tui, theme, _kb, done) => {
     const container = new Container();
@@ -82,10 +87,13 @@ export async function chooseProfile(
           ["Agent", "Model", "Thinking"],
           ...agents.map((agent) => {
             const resolved = resolveAgentSettings(agent, profiles.settings, previewName);
+            const model = resolved.model ?? parentModel;
+            const thinkingLevel = resolved.thinkingLevel ?? ctx.thinkingLevel;
+            const fastModel = resolveFastModel?.(ctx, { model, thinkingLevel, fast: resolved.fast });
             return [
               agent.name,
-              resolved.model ?? parentModel ?? "child default",
-              resolved.thinkingLevel ?? ctx.thinkingLevel ?? "child default",
+              model ?? "child default",
+              (thinkingLevel ?? "child default") + (fastModel ? " fast" : ""),
             ];
           }),
         ];

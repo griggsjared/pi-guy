@@ -4,6 +4,7 @@ import { mkdtemp, readdir, rm, rmdir, unlink, writeFile } from "node:fs/promises
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
+import { FAST_MODE_MODEL_ENV } from "../lib/events.ts";
 import type { AgentConfig } from "./agents.ts";
 import { ASK_PARENT_TOOL_NAME, CANCELLED_EXIT_CODE } from "./constants.ts";
 import { normalizeTitle, toolCallLabel } from "./format.ts";
@@ -88,6 +89,7 @@ export interface RunSubagentOptions {
   title?: string;
   bridgeExtensionPath?: string;
   extensionPaths?: readonly string[];
+  fastModel?: string;
   /**
    * Saves the conversation in `dir`. With `resumeMessage`, continues the saved conversation with it instead of the
    * task; if nothing was saved, sends the task followed by `resumeMessage`.
@@ -171,6 +173,7 @@ export async function runSubagent(
       ? `${process.env.NODE_OPTIONS} ${CHILD_HEAP_OPTION}`
       : CHILD_HEAP_OPTION;
     const childEnv: NodeJS.ProcessEnv = { ...process.env, NODE_OPTIONS: nodeOptions };
+    if (options.fastModel) childEnv[FAST_MODE_MODEL_ENV] = options.fastModel;
     proc = (options.spawnFn ?? spawn)(base.cmd, args, {
       cwd,
       shell: false,

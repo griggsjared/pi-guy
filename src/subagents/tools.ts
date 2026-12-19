@@ -7,6 +7,7 @@ import { Container, Text, truncateToWidth } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import type { Static } from "typebox";
 import { formatDuration } from "../lib/format.ts";
+import { isFeatureEnabled } from "../lib/settings.ts";
 import { OFF_PROFILE_NAME, resolveAgentSettings } from "./agents.ts";
 import type { AgentConfig, SubagentSettings } from "./agents.ts";
 import {
@@ -23,6 +24,7 @@ import { renderFallbackResult, TruncatedText } from "./render.ts";
 import { formatModel, runSubagent, runWithConcurrencyLimit } from "./runner.ts";
 import { formatEventSummary, formatLocalTime, formatStepTiming } from "./tail.ts";
 import type {
+  ResolveFastModel,
   SubagentInactivity,
   SubagentMessageDetails,
   SubagentQuestion,
@@ -337,6 +339,7 @@ class Batch {
       model: result.model,
       thinkingLevel: result.thinkingLevel,
       profile: job?.profile ?? result.profile,
+      ...(job?.fast ? { fast: true } : {}),
       cancellationReason: result.cancellationReason,
     };
     this.deps.mailbox.deliver({ content: capped, details });
@@ -453,6 +456,7 @@ export interface SubagentToolDeps {
   refresh: (ctx: ExtensionContext) => void;
   bridgeExtensionPath: string;
   extensionPaths: readonly string[];
+  fastMode?: { resolveFastModel: ResolveFastModel; extensionPaths: readonly string[] };
   /** Test seam: replaces the real child-process spawner. */
   spawnFn?: typeof spawn;
 }
@@ -612,11 +616,15 @@ export function createSubagentTool(deps: SubagentToolDeps): ToolDefinition<typeo
           }
           if (!session) createdDir = await mkdtemp(join(tmpdir(), SESSION_DIR_PREFIX));
           const sessionDir = session?.dir ?? createdDir!;
+          const target = deps.fastMode?.resolveFastModel(ctx, agent);
+          const fastModel = target && (await isFeatureEnabled("fast-mode")) ? target : undefined;
+          registry.updateLive(jobId, { fast: !!fastModel });
           const launched = await runSubagent(agent, task, ctx.cwd, defaultModel, {
+            fastModel,
             thinkingLevel: agent.thinkingLevel,
             title,
             bridgeExtensionPath: deps.bridgeExtensionPath,
-            extensionPaths: deps.extensionPaths,
+            extensionPaths: fastModel ? deps.fastMode!.extensionPaths : deps.extensionPaths,
             session: { dir: sessionDir, resumeMessage: session?.resumeMessage },
             spawnFn: deps.spawnFn,
             onEvent: (event) => {

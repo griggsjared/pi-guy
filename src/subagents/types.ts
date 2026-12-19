@@ -1,3 +1,7 @@
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { AgentSettings } from "./agents.ts";
+
+export type ResolveFastModel = (ctx: ExtensionContext, settings: AgentSettings) => string | undefined;
 export type CancellationReason = "manual" | "parent-abort" | "timeout" | "session-shutdown";
 export type SubagentDelivery = "steer" | "followUp";
 export type JobEventKind = "assistant" | "tool-start" | "tool-end" | "question" | "state";
@@ -102,6 +106,7 @@ export interface SubagentMessageDetails {
   model?: string;
   thinkingLevel?: string;
   profile?: string;
+  fast?: boolean;
   cancellationReason?: CancellationReason;
 }
 export interface SubagentQuestionMessageDetails {

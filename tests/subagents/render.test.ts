@@ -349,7 +349,7 @@ test("message and entry renderers render results and parent questions", () => {
   const compactText = renderText(withDetails);
   assert.match(compactText, /✓ #7 a/);
   assert.doesNotMatch(compactText, /profile/i);
-  assert.match(compactText, /openai-codex\/gpt-5\.6-luna:high/);
+  assert.match(compactText, /openai-codex\/gpt-5\.6-luna:high\s*$/m);
   assert.doesNotMatch(compactText, /\bout\b/);
   assert.match(compactText, /Ctrl\+O to expand/);
   assert.equal(compactText.split("\n").filter((line) => line.trim()).length, 3);
@@ -516,6 +516,9 @@ test("message and entry renderers render results and parent questions", () => {
           status: "completed",
           duration: "1s",
           icon: "✓",
+          model: "p/m",
+          thinkingLevel: "high",
+          fast: true,
         },
       },
       options,
@@ -526,6 +529,7 @@ test("message and entry renderers render results and parent questions", () => {
   assert.match(taggedResult, /\[accent\]#7 a/);
   assert.match(taggedResult, /\[muted\] \(1s\)/);
   assert.match(taggedResult, /\[dim\]: t/);
+  assert.ok(taggedResult.includes("p/m:high[/dim][warning] f[/warning]"));
 
   const taggedQuestion = renderText(questionRenderer!(questionMessage, { ...options, expanded: true }, taggedTheme));
   assert.match(taggedQuestion, /\[warning\]\? /);

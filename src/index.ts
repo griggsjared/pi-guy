@@ -4,6 +4,7 @@ import askUser from "./ask-user/index.ts";
 import backlog from "./backlog/index.ts";
 import btw from "./btw/index.ts";
 import context from "./context/index.ts";
+import fastMode from "./fast-mode/index.ts";
 import githubPr from "./github-pr/index.ts";
 import header from "./header/index.ts";
 import { isFeatureEnabled } from "./lib/settings.ts";
@@ -21,6 +22,7 @@ const factories: Record<string, ExtensionFactory> = {
   backlog,
   btw,
   context,
+  "fast-mode": fastMode,
   "github-pr": githubPr,
   header,
   "web-search": webSearch,
