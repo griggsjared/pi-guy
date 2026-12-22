@@ -53,14 +53,16 @@ export default async function (pi: ExtensionAPI) {
     type: "string",
   });
   const agentsDir = join(__dirname, "..", "..", "resources", "subagents");
-  const [agents, settings, agentsLocalEnabled] = await Promise.all([
+  const [agents, settings, agentsLocalEnabled, preambleEnabled] = await Promise.all([
     discoverAgents(agentsDir),
     loadSubagentSettings(),
     isFeatureEnabled("agents-local"),
+    isFeatureEnabled("pi-bolt-preamble"),
   ]);
-  // Children run with --no-extensions, so AGENTS.local.md loading must be re-added by path.
+  // Children run with --no-extensions, so features they need must be re-added by path.
   const extensionPaths = [
     ...(agentsLocalEnabled ? [join(__dirname, "..", "agents-local", "index.ts")] : []),
+    ...(preambleEnabled ? [join(__dirname, "..", "pi-bolt-preamble", "index.ts")] : []),
     ...(await resolveExtensionPaths(settings.extensions)),
   ];
   const registry = createJobRegistry();

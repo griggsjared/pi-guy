@@ -8,6 +8,7 @@ import fastMode from "./fast-mode/index.ts";
 import githubPr from "./github-pr/index.ts";
 import header from "./header/index.ts";
 import { isFeatureEnabled } from "./lib/settings.ts";
+import piBoltPreamble from "./pi-bolt-preamble/index.ts";
 import providerUsage from "./provider-usage/index.ts";
 import statusline from "./statusline/index.ts";
 import subagents from "./subagents/index.ts";
@@ -25,6 +26,7 @@ const factories: Record<string, ExtensionFactory> = {
   "fast-mode": fastMode,
   "github-pr": githubPr,
   header,
+  "pi-bolt-preamble": piBoltPreamble,
   "web-search": webSearch,
   "provider-usage": providerUsage,
   subagents,

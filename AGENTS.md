@@ -15,6 +15,7 @@ Each folder under `src/` except `lib/` is one feature. `tests/` mirrors `src/`.
 | `context`           | The `/context` usage breakdown.                                    |
 | `github-pr`         | The `github_pr` tool.                                              |
 | `header`            | The startup header.                                                |
+| `pi-bolt-preamble`  | Sends stock Pi's default opening in place of Pi-Bolt's.            |
 | `provider-usage`    | Fetches and caches plan usage and balances, one file per provider. |
 | `statusline`        | The footer below the editor.                                       |
 | `subagents`         | Background agents, their tools, commands, and profiles.            |
