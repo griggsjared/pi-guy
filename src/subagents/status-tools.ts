@@ -983,14 +983,14 @@ export function registerStatusCommands(
           "info",
         );
     }
-    // A launch-triggered choice reaches the agent through the tool result, so only manual switches send
-    // this. It joins the context without starting a turn.
+    // Only manual switches send this. After a launch-triggered choice, the agent is already delegating or
+    // its tool result says subagents are off. This joins the context without starting a turn.
     pi.sendMessage({
       customType: PROFILE_ENTRY_TYPE,
       content:
         name === OFF_PROFILE_NAME
           ? "The user turned subagents off. Do not launch subagents until the user turns them back on."
-          : `The user switched the subagent profile to ${name}. Subagents are available.`,
+          : `The user selected the subagent profile ${name}, which means they want you to use subagents. By default, delegate codebase searches, full test suites, long output, and self-contained edits, and run independent parts in parallel. Work directly only for quick lookups, single test files, and small edits, or when the user says otherwise.`,
       display: true,
     });
   };

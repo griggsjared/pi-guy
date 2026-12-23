@@ -533,9 +533,8 @@ test("extension selects profiles explicitly and uses the headless fallback", asy
           const command = commands.get("subagent-profile")!;
           await command.handler("backup", ctx as unknown as ExtensionCommandContext);
           assert.deepEqual(statuses.calls.at(-1), [PROFILE_ENTRY_TYPE, "backup"]);
-          assert.deepEqual(profileNotes, [
-            "The user switched the subagent profile to backup. Subagents are available.",
-          ]);
+          assert.equal(profileNotes.length, 1);
+          assert.match(profileNotes[0]!, /subagent profile backup/);
           const beforeInvalid = [...statuses.calls];
           await command.handler("missing", ctx as unknown as ExtensionCommandContext);
           assert.deepEqual(statuses.calls, beforeInvalid);

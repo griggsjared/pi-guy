@@ -1189,13 +1189,16 @@ test("/subagent-profile, its ctrl+shift+l shortcut, and the footer picker reques
 
   await command.handler("off", ctx);
   assert.equal(activeProfile, "off");
-  assert.deepEqual(agentNotes, [
-    "The user switched the subagent profile to backup. Subagents are available.",
-    "The user switched the subagent profile to primary. Subagents are available.",
-    "The user switched the subagent profile to backup. Subagents are available.",
-    "The user switched the subagent profile to primary. Subagents are available.",
-    "The user turned subagents off. Do not launch subagents until the user turns them back on.",
-  ]);
+  assert.deepEqual(
+    agentNotes.map((note) => note.match(/profile (\S+), which means they want you to use subagents/)?.[1] ?? note),
+    [
+      "backup",
+      "primary",
+      "backup",
+      "primary",
+      "The user turned subagents off. Do not launch subagents until the user turns them back on.",
+    ],
+  );
 });
 
 test("subagent-profile picker shows one usage line per distinct provider, requested once", async () => {
