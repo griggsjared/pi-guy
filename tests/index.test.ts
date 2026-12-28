@@ -16,7 +16,6 @@ import fastMode from "../src/fast-mode/index.ts";
 import githubPr from "../src/github-pr/index.ts";
 import header from "../src/header/index.ts";
 import entry from "../src/index.ts";
-import piBoltPreamble from "../src/pi-bolt-preamble/index.ts";
 import providerUsage from "../src/provider-usage/index.ts";
 import statusline from "../src/statusline/index.ts";
 import subagents from "../src/subagents/index.ts";
@@ -33,7 +32,6 @@ const FACTORIES = [
   fastMode,
   githubPr,
   header,
-  piBoltPreamble,
   statusline,
   providerUsage,
   subagents,
