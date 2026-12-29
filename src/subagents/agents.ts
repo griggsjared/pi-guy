@@ -175,7 +175,7 @@ export function resolveAgentSettings(
     ...agent,
     model: local.model ?? agent.model ?? profile.defaults.model,
     thinkingLevel: local.thinkingLevel ?? agent.thinkingLevel ?? profile.defaults.thinkingLevel,
-    fast: local.fast ?? profile.defaults.fast,
+    fast: local.fast ?? profile.defaults.fast ?? false,
     inactivityTimeoutMs: local.inactivityTimeoutMs ?? agent.inactivityTimeoutMs ?? profile.defaults.inactivityTimeoutMs,
   };
 }

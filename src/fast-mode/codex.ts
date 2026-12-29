@@ -17,7 +17,6 @@ const IMAGE_CHARS = 4_800;
 const CONTEXT_MARGIN_TOKENS = 4_096;
 const CONTEXT_MARGIN_RATIO = 0.15;
 const MIN_OUTPUT_WITH_RATIO_TOKENS = 32_768;
-export const DEFAULT_CODEX_MODELS = [`${PROVIDER}/gpt-6.3-astra`];
 
 export function supportsCodex(model: Model<Api>): boolean {
   return model.provider === PROVIDER && model.api === API;

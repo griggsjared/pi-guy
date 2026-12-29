@@ -4,7 +4,7 @@ import type { ExtensionAPI, ExtensionContext, ModelRuntime } from "@earendil-wor
 import { BTW_BEFORE_REQUEST_EVENT, FAST_MODE_MODEL_ENV, FAST_MODE_REQUEST_EVENT } from "../lib/events.ts";
 import type { BtwBeforeRequest, FastModeRequest } from "../lib/events.ts";
 import { loadSettingsSection, updateSettingsSection } from "../lib/settings.ts";
-import { DEFAULT_CODEX_MODELS, registerCodex, supportsCodex } from "./codex.ts";
+import { registerCodex, supportsCodex } from "./codex.ts";
 
 const FAST_MODE_KEY = "fast-mode";
 
@@ -12,7 +12,7 @@ export default async function (pi: ExtensionAPI) {
   const childModel = process.env[FAST_MODE_MODEL_ENV];
   delete process.env[FAST_MODE_MODEL_ENV];
   const settings = (await loadSettingsSection(FAST_MODE_KEY)) as
-    | { enabled?: unknown; active?: unknown; models?: unknown }
+    | { enabled?: unknown; activeModels?: unknown }
     | undefined;
   if (settings?.enabled === false) return;
   if (childModel) {
@@ -20,18 +20,14 @@ export default async function (pi: ExtensionAPI) {
     return;
   }
 
-  let sessionFast = settings?.active === true;
-  const configuredModels = settings?.models === undefined ? DEFAULT_CODEX_MODELS : settings.models;
-  const eligible = (model: Model<Api>) =>
-    supportsCodex(model) &&
-    Array.isArray(configuredModels) &&
-    configuredModels.includes(`${model.provider}/${model.id}`);
-  const shouldUseFastMode = (model: Model<Api>) => sessionFast && eligible(model);
+  let activeModels = new Set<string>(Array.isArray(settings?.activeModels) ? settings.activeModels : []);
+  const shouldUseFastMode = (model: Model<Api>) =>
+    supportsCodex(model) && activeModels.has(`${model.provider}/${model.id}`);
   const ensureCodex = registerCodex(pi, shouldUseFastMode);
-  const activeFor = (ctx: ExtensionContext, model?: Model<Api>) =>
-    !!model && ensureCodex(ctx) && shouldUseFastMode(model);
   const showStatus = (ctx: ExtensionContext, model: Model<Api> | undefined) => {
-    if (ctx.hasUI) ctx.ui.setStatus(FAST_MODE_KEY, activeFor(ctx, model) ? ctx.ui.theme.fg("warning", "f") : undefined);
+    if (!ctx.hasUI) return;
+    const active = model && ensureCodex(ctx) && shouldUseFastMode(model);
+    ctx.ui.setStatus(FAST_MODE_KEY, active ? ctx.ui.theme.fg("warning", "f") : undefined);
   };
 
   pi.events.on(BTW_BEFORE_REQUEST_EVENT, (data) => {
@@ -40,52 +36,77 @@ export default async function (pi: ExtensionAPI) {
   });
   pi.events.on(FAST_MODE_REQUEST_EVENT, (data) => {
     const { ctx, model, fast, thinkingLevel, reply } = data as FastModeRequest;
-    if (!(fast ?? sessionFast) || !ensureCodex(ctx)) return;
-    const target =
-      ctx.model && model === `${ctx.model.provider}/${ctx.model.id}`
-        ? ctx.model
-        : resolveChildModel(ctx, model, thinkingLevel);
-    if (target && eligible(target)) reply(`${target.provider}/${target.id}`);
+    if (fast === false || !ensureCodex(ctx)) return;
+    const isCurrentModel = ctx.model && model === `${ctx.model.provider}/${ctx.model.id}`;
+    const target = isCurrentModel ? ctx.model : resolveChildModel(ctx, model, thinkingLevel);
+    if (!target || !supportsCodex(target)) return;
+    const modelKey = `${target.provider}/${target.id}`;
+    if (
+      activeModels.has(modelKey) ||
+      (fast === true && (isCurrentModel || ctx.modelRegistry.find(target.provider, target.id)))
+    ) {
+      reply(modelKey);
+    }
   });
   pi.on("session_start", (_event, ctx) => showStatus(ctx, ctx.model));
   pi.on("model_select", (event, ctx) => showStatus(ctx, event.model));
   pi.on("session_shutdown", (_event, ctx) => showStatus(ctx, undefined));
 
   pi.registerCommand("fast", {
-    description: "Toggle fast mode for configured models: /fast [on|off|toggle|status]",
+    description: "Toggle fast mode for the current model: /fast [on|off|toggle|status]",
     async handler(args, ctx) {
       const action = args.trim().toLowerCase();
       if (!["", "toggle", "on", "off", "status"].includes(action)) {
         ctx.ui.notify("Usage: /fast [on|off|toggle|status]", "error");
         return;
       }
+      const model = ctx.model;
+      if (!model || !supportsCodex(model)) {
+        showStatus(ctx, undefined);
+        ctx.ui.notify("Fast mode unavailable for this model", "info");
+        return;
+      }
+      const modelKey = `${model.provider}/${model.id}`;
+      const turnOff = action === "off" || ((action === "" || action === "toggle") && activeModels.has(modelKey));
+      if (!ensureCodex(ctx)) {
+        showStatus(ctx, undefined);
+        if (!turnOff) {
+          ctx.ui.notify("Fast mode unavailable: cannot control the Codex provider", "info");
+          return;
+        }
+      }
       if (action !== "status") {
-        const next = action === "on" ? true : action === "off" ? false : !sessionFast;
         try {
-          await updateSettingsSection(FAST_MODE_KEY, { active: next });
+          const saved = await updateSettingsSection(FAST_MODE_KEY, (section) => {
+            const next = new Set<string>(Array.isArray(section.activeModels) ? section.activeModels : []);
+            if (turnOff) next.delete(modelKey);
+            else next.add(modelKey);
+            return { activeModels: [...next] };
+          });
+          activeModels = new Set(saved.activeModels);
         } catch (error) {
           ctx.ui.notify(`Could not save fast mode: ${error instanceof Error ? error.message : String(error)}`, "error");
           return;
         }
-        sessionFast = next;
-        showStatus(ctx, ctx.model);
       }
-      const status = !sessionFast ? "off" : activeFor(ctx, ctx.model) ? "on" : "on, but unavailable for this model";
-      ctx.ui.notify(`Fast mode ${status}`, "info");
+      showStatus(ctx, ctx.model);
+      ctx.ui.notify(`Fast mode ${activeModels.has(modelKey) ? "on" : "off"}`, "info");
     },
   });
 }
 
 function resolveChildModel(ctx: ExtensionContext, model: string, thinkingLevel?: string) {
   const models = ctx.modelRegistry.getAll();
-  // Pi exposes a registry to extensions, but its CLI resolver takes a runtime.
-  const modelRuntime: Pick<ModelRuntime, "getModels" | "hasConfiguredAuth"> = {
+  // Adapt the extension registry to the different CLI runtimes in Pi and Pi-Bolt.
+  const adapter = {
     getModels: () => models,
+    getModelChoices: () => ({ models, model: (choice: Model<Api>) => choice }),
     hasConfiguredAuth(provider: string) {
       const candidate = models.find((entry) => entry.provider === provider);
       return !!candidate && ctx.modelRegistry.hasConfiguredAuth(candidate);
     },
   };
+  const modelRuntime: Pick<ModelRuntime, "getModels" | "hasConfiguredAuth"> = adapter;
   return resolveCliModel({
     cliModel: model,
     cliThinking: thinkingLevel as ExtensionContext["thinkingLevel"],

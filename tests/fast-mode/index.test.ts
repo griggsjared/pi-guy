@@ -19,7 +19,8 @@ import { captureCommands, captureHandlers } from "../helpers/pi.ts";
 import { taggedTheme } from "../helpers/theme.ts";
 
 const model = getBuiltinModel("openai-codex", "gpt-6.2-astra");
-const modelName = "openai-codex/gpt-6.2-astra";
+const astraModelName = "openai-codex/gpt-6.2-astra";
+const solModelName = "openai-codex/gpt-6.2-sol";
 const context = normalizeContext({ messages: [] });
 
 interface CodexRequest {
@@ -46,11 +47,7 @@ async function captureRequest(send: (options: StreamOptions) => AssistantMessage
   return request;
 }
 
-async function setUp(
-  t: TestContext,
-  section: { enabled?: boolean; active?: boolean; models?: string[] } = { models: [modelName] },
-  childModel?: string,
-) {
+async function setUp(t: TestContext, section: Record<string, unknown> = {}, childModel?: string) {
   const dir = await tempDir(t, "pi-fast-mode-");
   const previous = process.env.PI_CODING_AGENT_DIR;
   const previousModel = process.env.PI_GUY_FAST_MODEL;
@@ -101,7 +98,10 @@ async function setUp(
     },
   };
   const run = (args: string) => commands.get("fast")!.handler(args, ctx as never);
-  const select = (next: typeof model) => handlers.get("model_select")![0]!({ model: next }, ctx);
+  const select = (next: typeof model) => {
+    ctx.model = next;
+    return handlers.get("model_select")![0]!({ model: next }, ctx);
+  };
   const startTurn = () => {
     for (const handler of handlers.get("turn_start") ?? []) handler({}, ctx);
   };
@@ -129,17 +129,19 @@ async function setUp(
 }
 
 test("fast mode follows the live Codex catalog and drops removed endpoint overrides", async (t) => {
-  const { ctx, run, startTurn, getCodex, modelsPath, modelsStore } = await setUp(t, {});
-  const discovered = { ...model, id: "gpt-6.3-astra" };
+  const discovered = { ...model, id: "test-discovered" };
+  const { ctx, startTurn, getCodex, modelsPath, modelsStore } = await setUp(t, {
+    activeModels: ["openai-codex/test-discovered"],
+  });
   await modelsStore.write(model.provider, { models: [discovered], lastModified: Number.MAX_SAFE_INTEGER });
   const refresh = () => ctx.modelRegistry.refresh({ providers: [model.provider], allowNetwork: false });
   await refresh();
+  startTurn();
   const proxied = ctx.modelRegistry.find(model.provider, discovered.id)!;
   assert.equal(proxied.baseUrl, "https://old-proxy.invalid");
   const before = await ctx.modelRegistry.getApiKeyAndHeaders(proxied);
   assert.ok(before.ok);
   assert.equal(before.headers?.["X-Proxy"], "old");
-  await run("on");
   const retained = getCodex().streamSimple;
   await unlink(modelsPath);
   await refresh();
@@ -156,7 +158,7 @@ test("fast mode follows the live Codex catalog and drops removed endpoint overri
 });
 
 test("a direct /btw request still uses priority after a provider refresh without a new turn", async (t) => {
-  const { ctx, events } = await setUp(t, { active: true, models: [modelName] });
+  const { ctx, events } = await setUp(t, { activeModels: [astraModelName] });
   await ctx.modelRegistry.refresh({ providers: [model.provider], allowNetwork: false });
   events.emit("btw:before-request", { ctx });
   const request = await captureRequest((options) => ctx.modelRegistry.streamSimple(model, context, options));
@@ -164,7 +166,7 @@ test("a direct /btw request still uses priority after a provider refresh without
 });
 
 test("only eligible simple requests use priority and preserve reasoning, tool choice and the output limit", async (t) => {
-  const { getCodex, run } = await setUp(t, { active: true, models: [modelName] });
+  const { getCodex, run } = await setUp(t, { activeModels: [astraModelName] });
   const codex = getCodex();
   const request = (target = model) =>
     captureRequest((options) =>
@@ -218,7 +220,7 @@ test("native Codex requests preserve explicit tiers and provider options", async
 });
 
 test("reload restores the original provider and deactivates retained streams", async (t) => {
-  const { getCodex, shutdown, statuses } = await setUp(t, { active: true, models: [modelName] });
+  const { getCodex, shutdown, statuses } = await setUp(t, { activeModels: [astraModelName] });
   const retained = getCodex().streamSimple;
   shutdown();
   assert.equal(statuses.get("fast-mode"), undefined);
@@ -227,20 +229,25 @@ test("reload restores the original provider and deactivates retained streams", a
 });
 
 test("another extension can delegate to the prior stream without requesting priority or losing its handler", async (t) => {
-  const { getCodex, shutdown } = await setUp(t, { active: true, models: [modelName] });
+  const { getCodex, shutdown, run, statuses, notices, path } = await setUp(t, { activeModels: [astraModelName] });
   const codex = getCodex();
   const retained = codex.streamSimple;
   const replacement: Provider["streamSimple"] = (...args) => retained(...args);
   codex.streamSimple = replacement;
   const request = await captureRequest((options) => codex.streamSimple(model, context, options));
   assert.equal(request.service_tier, undefined);
+  await run("status");
+  assert.equal(statuses.get("fast-mode"), undefined);
+  assert.match(notices.at(-1)!, /unavailable.*Codex provider/);
+  await run("off");
+  assert.deepEqual(JSON.parse(await readFile(path, "utf8"))["fast-mode"].activeModels, []);
   shutdown();
   assert.equal(codex.streamSimple, replacement);
 });
 
-test("a child uses the parent's exact launch decision independently of the saved preference and model list", async (t) => {
+test("a child uses the parent's exact launch decision independently of the session model list", async (t) => {
   const target = { ...model, id: "gpt-6.3-astra" };
-  const { getCodex } = await setUp(t, { active: false, models: [modelName] }, "openai-codex/gpt-6.3-astra");
+  const { getCodex } = await setUp(t, { activeModels: [astraModelName] }, "openai-codex/gpt-6.3-astra");
   const codex = getCodex();
   const priority = await captureRequest((options) => codex.streamSimple(target, context, options));
   const standard = await captureRequest((options) => codex.streamSimple(model, context, options));
@@ -249,23 +256,23 @@ test("a child uses the parent's exact launch decision independently of the saved
 });
 
 test("disabling the feature blocks a child launch even with an explicit priority model", async (t) => {
-  const { getCodex } = await setUp(t, { enabled: false }, modelName);
+  const { getCodex } = await setUp(t, { enabled: false }, astraModelName);
   const request = await captureRequest((options) => getCodex().streamSimple(model, context, options));
   assert.equal(request.service_tier, undefined);
 });
 
-test("the default Codex model can be selected by its full ID before the catalog lists it", async (t) => {
-  const { events, ctx } = await setUp(t, { active: true });
-  const target = "openai-codex/gpt-6.3-astra";
+test("an active Codex model can be selected by its full ID before the catalog lists it", async (t) => {
+  const target = "openai-codex/test-unlisted";
+  const { events, ctx } = await setUp(t, { activeModels: [target] });
   const reply = t.mock.fn();
   events.emit("fast-mode:request", { ctx, model: target, reply });
   assert.deepEqual(reply.mock.calls[0]?.arguments, [target]);
 });
 
-test("subagent overrides respect eligibility and resolve CLI references to the same Codex model", async (t) => {
-  const { events, run, ctx } = await setUp(t);
+test("explicit subagent fast mode accepts available Codex models outside the session list", async (t) => {
+  const { events, run, ctx, select } = await setUp(t);
   await ctx.modelRegistry.refresh({ providers: [model.provider], allowNetwork: false });
-  const requested = (fast?: boolean, target = modelName) => {
+  const requested = (fast?: boolean, target = astraModelName) => {
     let result: string | undefined;
     events.emit("fast-mode:request", {
       ctx,
@@ -278,37 +285,54 @@ test("subagent overrides respect eligibility and resolve CLI references to the s
     return result;
   };
   assert.equal(requested(), undefined);
-  assert.equal(requested(true, model.id), modelName);
-  assert.equal(requested(true, modelName + ":high"), modelName);
-  assert.equal(requested(true, "openai-codex/other"), undefined);
+  assert.equal(requested(true, model.id), astraModelName);
+  assert.equal(requested(true, astraModelName + ":high"), astraModelName);
+  assert.equal(requested(true, solModelName), solModelName);
+  const unlisted = "openai-codex/test-unlisted";
+  assert.equal(requested(true, unlisted), undefined);
+  await select({ ...model, id: "test-unlisted" });
+  assert.equal(requested(true, unlisted), unlisted);
+  await select(model);
   await run("on");
-  assert.equal(requested(), modelName);
+  assert.equal(requested(), astraModelName);
+  assert.equal(requested(undefined, solModelName), undefined);
   assert.equal(requested(false), undefined);
 });
 
 test("saving through a settings symlink updates its target and refuses a dangling link", async (t) => {
-  const { path, run, notices } = await setUp(t);
+  const legacy = { active: false, models: [astraModelName] };
+  const { path, run, notices, statuses } = await setUp(t, legacy);
+  assert.equal(statuses.get("fast-mode"), undefined);
   const target = path + ".target";
   await rename(path, target);
   await symlink(target, path);
   await run("on");
   assert.equal(await readlink(path), target);
-  assert.equal(JSON.parse(await readFile(target, "utf8"))["fast-mode"].active, true);
+  assert.deepEqual(JSON.parse(await readFile(target, "utf8"))["fast-mode"], {
+    ...legacy,
+    activeModels: [astraModelName],
+  });
   await unlink(target);
   await run("off");
   assert.match(notices.at(-1)!, /^error:/);
   assert.equal(await readlink(path), target);
 });
 
-test("the indicator follows the selected model and toggling preserves other settings", async (t) => {
-  const { path, settings, statuses, notices, run, select } = await setUp(t);
+test("toggling fast mode affects only the selected model and preserves other settings", async (t) => {
+  const { path, settings, statuses, notices, run, select } = await setUp(t, {
+    enabled: true,
+    activeModels: [solModelName],
+  });
+  assert.equal(statuses.get("fast-mode"), undefined);
   await run("");
   assert.equal(statuses.get("fast-mode"), "[warning]f[/warning]");
   assert.deepEqual(JSON.parse(await readFile(path, "utf8")), {
     ...settings,
-    "fast-mode": { ...settings["fast-mode"], active: true },
+    "fast-mode": { ...settings["fast-mode"], activeModels: [solModelName, astraModelName] },
   });
   await select({ ...model, provider: "other" });
+  await run("on");
+  assert.equal(notices.at(-1), "info: Fast mode unavailable for this model");
   assert.equal(statuses.get("fast-mode"), undefined);
   await select(model);
   assert.equal(statuses.get("fast-mode"), "[warning]f[/warning]");
@@ -316,6 +340,18 @@ test("the indicator follows the selected model and toggling preserves other sett
   assert.equal(notices.at(-1), "info: Fast mode on");
   await run("off");
   assert.equal(statuses.get("fast-mode"), undefined);
+  assert.deepEqual(JSON.parse(await readFile(path, "utf8")), settings);
+  await select({ ...model, id: "gpt-6.2-sol" });
+  assert.equal(statuses.get("fast-mode"), "[warning]f[/warning]");
+});
+
+test("a toggle follows the displayed mode and keeps models enabled by another session", async (t) => {
+  const { path, run, statuses } = await setUp(t);
+  const saved = { "fast-mode": { activeModels: [astraModelName, solModelName] } };
+  await writeFile(path, JSON.stringify(saved));
+  await run("toggle");
+  assert.equal(statuses.get("fast-mode"), "[warning]f[/warning]");
+  assert.deepEqual(JSON.parse(await readFile(path, "utf8")), saved);
 });
 
 test("a failed toggle leaves invalid settings and the active mode unchanged", async (t) => {

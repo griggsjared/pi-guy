@@ -247,12 +247,13 @@ test("agent overrides take precedence over frontmatter and profile defaults", ()
   assert.equal(defaults.inactivityTimeoutMs, 100);
 });
 
-test("fast mode uses a boolean agent override, then the profile default, then the session setting", () => {
+test("only the session profile inherits fast mode; named profiles use agent overrides or default to off", () => {
   const settings = parseSubagentSettings({
     profiles: {
       quick: { defaults: { fast: true }, agents: { scout: { fast: false } } },
       standard: { defaults: { fast: false }, agents: { scout: { fast: "true" } } },
       invalid: { defaults: { fast: 1 } },
+      plain: {},
     },
   });
   const scout = { name: "scout", description: "", systemPrompt: "" };
@@ -260,7 +261,8 @@ test("fast mode uses a boolean agent override, then the profile default, then th
   assert.equal(resolved.fast, false);
   assert.equal(resolveAgentSettings({ ...scout, name: "worker" }, settings, "quick").fast, true);
   assert.equal(resolveAgentSettings(scout, settings, "standard").fast, false);
-  assert.equal(resolveAgentSettings(scout, settings, "invalid").fast, undefined);
+  assert.equal(resolveAgentSettings(scout, settings, "invalid").fast, false);
+  assert.equal(resolveAgentSettings(scout, settings, "plain").fast, false);
   assert.equal(resolveAgentSettings(resolved, settings, SESSION_PROFILE_NAME).fast, undefined);
 });
 
