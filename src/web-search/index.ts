@@ -9,6 +9,9 @@ const CACHE_TTL_MS = 30_000;
 const TAVILY_ENDPOINT = "https://api.tavily.com/search";
 const TAVILY_MAX_RESULTS = 10;
 const TAVILY_TIMEOUT_MS = 15_000;
+const PARALLEL_ENDPOINT = "https://mcp.parallel.ai/mcp";
+const PARALLEL_TIMEOUT_MS = 15_000;
+const PARALLEL_SNIPPET_CHARS = 300;
 const FETCH_TIMEOUT_MS = 15_000;
 const SEARCH_TIMEOUT_MS = 15_000;
 const SEARCH_MAX_ATTEMPTS = 2;
@@ -23,7 +26,7 @@ const WebSearchParams = Type.Object({
 });
 
 const WebSearchOutput = Type.Object({
-  backend: Type.Union([Type.Literal("duckduckgo-lite"), Type.Literal("tavily")]),
+  backend: Type.Union([Type.Literal("duckduckgo-lite"), Type.Literal("parallel"), Type.Literal("tavily")]),
   query: Type.String(),
   results: Type.Array(
     Type.Object({
@@ -48,7 +51,7 @@ const WebFetchOutput = Type.Object({
   truncated: Type.Boolean(),
 });
 
-type SearchBackend = "duckduckgo-lite" | "tavily";
+type SearchBackend = "duckduckgo-lite" | "parallel" | "tavily";
 interface SearchResponse {
   backend: SearchBackend;
   results: SearchResult[];
@@ -73,6 +76,35 @@ function parseTavilyResponse(body: unknown): SearchResult[] | undefined {
     const title = typeof result.title === "string" ? result.title.trim() : "";
     const url = typeof result.url === "string" ? result.url.trim() : "";
     const snippet = typeof result.content === "string" ? result.content.trim() : "";
+    return title && url ? [{ title, url, snippet }] : [];
+  });
+}
+
+// The MCP reply is one JSON-RPC message, sent as plain JSON or as a server-sent event,
+// with the search results encoded as JSON text inside it.
+function parseParallelResponse(body: string): SearchResult[] | undefined {
+  let results: unknown;
+  let failed = false;
+  try {
+    const dataLine = body.split(/\r?\n/).find((line) => line.startsWith("data:"));
+    const reply = JSON.parse(dataLine ? dataLine.slice("data:".length) : body);
+    failed = Boolean(reply.error || reply.result.isError);
+    if (!failed) results = JSON.parse(reply.result.content[0].text).results;
+  } catch {
+    return undefined;
+  }
+  if (failed) throw new Error("Parallel returned an error.");
+  if (!Array.isArray(results)) return undefined;
+
+  return results.flatMap((rawResult): SearchResult[] => {
+    if (!rawResult || typeof rawResult !== "object") return [];
+    const result = rawResult as Record<string, unknown>;
+    const title = typeof result.title === "string" ? result.title.trim() : "";
+    const url = typeof result.url === "string" ? result.url.trim() : "";
+    const excerpt: unknown = Array.isArray(result.excerpts) ? result.excerpts[0] : undefined;
+    // Excerpts run to thousands of characters each, far more than a search result needs.
+    const snippet =
+      typeof excerpt === "string" ? excerpt.replace(/\s+/g, " ").trim().slice(0, PARALLEL_SNIPPET_CHARS) : "";
     return title && url ? [{ title, url, snippet }] : [];
   });
 }
@@ -111,6 +143,10 @@ function classifyTavilyFailure(status: number, body: string): string {
   return "Tavily returned an unreadable response.";
 }
 
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
 function wait(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -135,7 +171,7 @@ async function searchDuckDuckGo(query: string, signal?: AbortSignal): Promise<Se
         await wait(SEARCH_RETRY_DELAY_MS);
         continue;
       }
-      throw new Error(`DuckDuckGo request failed: ${error instanceof Error ? error.message : String(error)}`);
+      throw new Error(`DuckDuckGo request failed: ${errorMessage(error)}`);
     }
     if (!response.ok || looksLikeErrorPage(body)) {
       const retriable =
@@ -151,6 +187,38 @@ async function searchDuckDuckGo(query: string, signal?: AbortSignal): Promise<Se
     return parseDuckDuckGoLite(body);
   }
   throw new Error("DuckDuckGo request failed after retries.");
+}
+
+async function searchParallel(query: string, signal?: AbortSignal): Promise<SearchResult[]> {
+  const timeoutSignal = AbortSignal.timeout(PARALLEL_TIMEOUT_MS);
+  const combined = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
+  let response: Response;
+  let body: string;
+  try {
+    response = await fetch(PARALLEL_ENDPOINT, {
+      method: "POST",
+      headers: {
+        Accept: "application/json, text/event-stream",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "web_search", arguments: { objective: query, search_queries: [query] } },
+      }),
+      signal: combined,
+    });
+    body = await response.text();
+  } catch (error) {
+    if (signal?.aborted) throw new Error("Search cancelled.");
+    throw new Error(`Parallel request failed: ${errorMessage(error)}`);
+  }
+  if (response.status === HTTP_STATUS_TOO_MANY_REQUESTS) throw new Error("Parallel rate limit reached.");
+  if (!response.ok) throw new Error(`Parallel request failed with HTTP ${response.status}.`);
+  const results = parseParallelResponse(body);
+  if (!results) throw new Error("Parallel returned an unreadable response.");
+  return results;
 }
 
 async function searchTavily(query: string, signal?: AbortSignal): Promise<SearchResult[]> {
@@ -180,7 +248,7 @@ async function searchTavily(query: string, signal?: AbortSignal): Promise<Search
     if (error instanceof Error && error.name === "TimeoutError") {
       throw new Error(`Tavily request timed out after ${TAVILY_TIMEOUT_MS / 1000} seconds.`);
     }
-    throw new Error(`Tavily request failed: ${error instanceof Error ? error.message : String(error)}`);
+    throw new Error(`Tavily request failed: ${errorMessage(error)}`);
   }
 
   let body: string;
@@ -211,21 +279,28 @@ async function searchWithFallback(query: string, signal?: AbortSignal): Promise<
     return { backend: "tavily", results: await searchTavily(query, signal) };
   }
 
+  const failures: string[] = [];
   try {
     return { backend: "duckduckgo-lite", results: await searchDuckDuckGo(query, signal) };
-  } catch (duckDuckGoError) {
-    if (signal?.aborted) throw duckDuckGoError;
-    if (!process.env.TAVILY_API_KEY?.trim()) throw duckDuckGoError;
-
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    failures.push(`DuckDuckGo: ${errorMessage(error)}`);
+  }
+  try {
+    return { backend: "parallel", results: await searchParallel(query, signal) };
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    failures.push(`Parallel: ${errorMessage(error)}`);
+  }
+  if (process.env.TAVILY_API_KEY?.trim()) {
     try {
       return { backend: "tavily", results: await searchTavily(query, signal) };
-    } catch (tavilyError) {
-      if (signal?.aborted) throw tavilyError;
-      const primary = duckDuckGoError instanceof Error ? duckDuckGoError.message : String(duckDuckGoError);
-      const fallback = tavilyError instanceof Error ? tavilyError.message : String(tavilyError);
-      throw new Error(`Search failed. DuckDuckGo: ${primary} Tavily: ${fallback}`);
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      failures.push(`Tavily: ${errorMessage(error)}`);
     }
   }
+  throw new Error(`Search failed. ${failures.join(" ")}`);
 }
 
 type CachedSearch = SearchResponse & { expires: number };
@@ -300,7 +375,7 @@ async function fetchPage(url: string, signal?: AbortSignal): Promise<FetchedPage
     if (error instanceof Error && error.name === "TimeoutError") {
       throw new Error(`Fetch timed out after ${FETCH_TIMEOUT_MS / 1000} seconds: ${url}`);
     }
-    throw new Error(`Fetch failed: ${error instanceof Error ? error.message : String(error)}`);
+    throw new Error(`Fetch failed: ${errorMessage(error)}`);
   }
   if (!response.ok) {
     const blocked = response.status === HTTP_STATUS_FORBIDDEN || response.status === HTTP_STATUS_TOO_MANY_REQUESTS;
@@ -393,7 +468,7 @@ export default function (pi: ExtensionAPI) {
     name: "web_search",
     label: "Web Search",
     description:
-      "Search the web via DuckDuckGo and return ranked results with titles, URLs, and snippets. If TAVILY_API_KEY is set, retry through Tavily when DuckDuckGo is blocked or unavailable. Set PI_WEB_SEARCH_BACKEND=tavily to force Tavily. Use for current, external, or factual information not in the conversation or codebase.",
+      "Search the web via DuckDuckGo and return ranked results with titles, URLs, and snippets. When DuckDuckGo is blocked or unavailable, retry through Parallel, then through Tavily if TAVILY_API_KEY is set. Set PI_WEB_SEARCH_BACKEND=tavily to force Tavily. Use for current, external, or factual information not in the conversation or codebase.",
     promptSnippet: "Search the web for current or external information",
     promptGuidelines: [
       "Use web_search for questions needing current, external, or factual information that is not in the conversation or codebase.",

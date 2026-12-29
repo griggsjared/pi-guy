@@ -15,6 +15,8 @@ const tavily = JSON.stringify({
     { title: "missing url" },
   ],
 });
+const parallelReply = (results: unknown[]) =>
+  `event: message\ndata: ${JSON.stringify({ result: { content: [{ type: "text", text: JSON.stringify({ results }) }] } })}\n\n`;
 let queryNumber = 0;
 
 const registered = captureTools(webSearch);
@@ -133,15 +135,53 @@ test("separate registrations keep cached results isolated for the same query", a
   assert.deepEqual(await first.execute("test", { query }, undefined, undefined, ctx), firstResponse);
 });
 
-test("DDG failure falls back to Tavily without exposing the first failure", async (t) => {
+test("DDG failure falls back to Parallel with short snippets, ahead of Tavily", async (t) => {
   const fetch = boundaries(t, "unknown", secret);
-  fetch.mock.mockImplementation(async (input) =>
-    String(input).includes("duckduckgo") ? new Response("captcha", { status: 400 }) : new Response(tavily),
-  );
+  fetch.mock.mockImplementation(async (input, init) => {
+    if (String(input).includes("duckduckgo")) return new Response("captcha", { status: 400 });
+    assert.equal(input, "https://mcp.parallel.ai/mcp");
+    assert.ok(!new Headers(init?.headers).has("Authorization"));
+    assert.deepEqual(JSON.parse(String(init?.body)).params, {
+      name: "web_search",
+      arguments: { objective: "parallel fallback", search_queries: ["parallel fallback"] },
+    });
+    return new Response(
+      parallelReply([{ ...result, excerpts: [`first\n\n  line ${"x".repeat(400)}`, "second"] }, { title: "no url" }]),
+    );
+  });
+  const response = await search("parallel fallback");
+  valid("web_search", response);
+  assert.deepEqual(response.structuredContent, {
+    backend: "parallel",
+    query: "parallel fallback",
+    results: [{ title: result.title, url: result.url, snippet: `first line ${"x".repeat(289)}` }],
+  });
+  assert.equal(fetch.mock.callCount(), 2);
+});
+
+test("DDG and Parallel failures fall back to Tavily without exposing them", async (t) => {
+  const fetch = boundaries(t, "", secret);
+  fetch.mock.mockImplementation(async (input) => {
+    if (String(input).includes("duckduckgo")) return new Response("captcha", { status: 400 });
+    if (String(input).includes("parallel")) return new Response('{"result":{"isError":true}}');
+    return new Response(tavily);
+  });
   const response = await search();
   valid("web_search", response);
   assert.deepEqual((response.structuredContent as { results: unknown }).results, [result]);
   assert.equal((response.details as { backend: string }).backend, "tavily");
+  assert.equal(fetch.mock.callCount(), 3);
+});
+
+test("cancelling during a Parallel search does not fall back to Tavily", async (t) => {
+  const fetch = boundaries(t, "", secret);
+  const controller = new AbortController();
+  fetch.mock.mockImplementation(async (input) => {
+    if (String(input).includes("duckduckgo")) return new Response("captcha", { status: 400 });
+    controller.abort();
+    throw controller.signal.reason;
+  });
+  await assert.rejects(search(undefined, controller.signal), { message: "Search cancelled." });
   assert.equal(fetch.mock.callCount(), 2);
 });
 
@@ -203,24 +243,28 @@ for (const [body, status, message] of [
   [secret, 500, "DuckDuckGo request failed with HTTP 500."],
   ["CaPtChA", 400, "DuckDuckGo blocked or rate-limited the request. Try again shortly or rephrase the query."],
 ] as const) {
-  test(`DDG failure without a key still throws its original error: ${message}`, async (t) => {
+  test(`without a key, the combined error keeps the DDG failure: ${message}`, async (t) => {
     const fetch = boundaries(t);
-    fetch.mock.mockImplementation(async () => new Response(body, { status }));
-    await assert.rejects(search(), { message });
-    assert.equal(fetch.mock.callCount(), 1);
+    fetch.mock.mockImplementation(
+      async (input) => new Response(body, { status: String(input).includes("parallel") ? 429 : status }),
+    );
+    await assert.rejects(search(), {
+      message: `Search failed. DuckDuckGo: ${message} Parallel: Parallel rate limit reached.`,
+    });
+    assert.equal(fetch.mock.callCount(), 2);
   });
 }
 
-test("both backends failing retains the combined error without response secrets", async (t) => {
+test("every backend failing retains the combined error without response secrets", async (t) => {
   const fetch = boundaries(t, "", secret);
   fetch.mock.mockImplementation(
-    async (input) => new Response(secret, { status: String(input).includes("duckduckgo") ? 500 : 401 }),
+    async (input) => new Response(secret, { status: String(input).includes("tavily") ? 401 : 500 }),
   );
   await assert.rejects(search(), {
     message:
-      "Search failed. DuckDuckGo: DuckDuckGo request failed with HTTP 500. Tavily: Tavily rejected the API key. Check TAVILY_API_KEY.",
+      "Search failed. DuckDuckGo: DuckDuckGo request failed with HTTP 500. Parallel: Parallel request failed with HTTP 500. Tavily: Tavily rejected the API key. Check TAVILY_API_KEY.",
   });
-  assert.equal(fetch.mock.callCount(), 2);
+  assert.equal(fetch.mock.callCount(), 3);
 });
 
 for (const [body, status, message] of [
