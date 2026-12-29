@@ -9,7 +9,6 @@ import { createEventBus } from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import agentsLocal from "../src/agents-local/index.ts";
 import askUser from "../src/ask-user/index.ts";
-import backlog from "../src/backlog/index.ts";
 import btw from "../src/btw/index.ts";
 import context from "../src/context/index.ts";
 import fastMode from "../src/fast-mode/index.ts";
@@ -26,7 +25,6 @@ import { tempDir } from "./helpers/fs.ts";
 const FACTORIES = [
   agentsLocal,
   askUser,
-  backlog,
   btw,
   context,
   fastMode,
