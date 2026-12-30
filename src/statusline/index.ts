@@ -23,7 +23,8 @@ const BLACKHOLE_IDLE_FRAME = "◌";
 // pi-blackhole spins a braille glyph in front of a worker still running and a ✓ in front of one that finished.
 const BLACKHOLE_RUNNING_PATTERN = /[\u2800-\u28FF]/;
 const MODEL_SELECT_ACTION = "app.model.select";
-const CONTEXT_USAGE_ERROR_TOKENS = 200_000;
+const CONTEXT_USAGE_WARNING_TOKENS = 200_000;
+const CONTEXT_USAGE_ERROR_TOKENS = 300_000;
 const CONTEXT_USAGE_MILLIONS_FROM_TOKENS = 1_000_000;
 const CONTEXT_USAGE_THOUSANDS_DECIMALS = 0;
 const CONTEXT_USAGE_MILLIONS_DECIMALS = 1;
@@ -128,9 +129,15 @@ export default function (pi: ExtensionAPI) {
             const usedDecimals = decimals(contextUsage.tokens);
             const used = formatTokens(contextUsage.tokens, usedDecimals);
             const total = formatTokens(contextUsage.contextWindow, decimals(contextUsage.contextWindow));
-            // Compare the rounded count so the label turns red as soon as it reads the threshold.
+            // Use the rounded count so the color matches the displayed value.
             const shownTokens = roundTokens(contextUsage.tokens, usedDecimals);
-            line += ` ${theme.fg(shownTokens >= CONTEXT_USAGE_ERROR_TOKENS ? "error" : "borderAccent", `${used}/${total}`)}`;
+            const color =
+              shownTokens >= CONTEXT_USAGE_ERROR_TOKENS
+                ? "error"
+                : shownTokens >= CONTEXT_USAGE_WARNING_TOKENS
+                  ? "warning"
+                  : "borderAccent";
+            line += ` ${theme.fg(color, `${used}/${total}`)}`;
           }
 
           // pi-blackhole ring: still while idle, animated while a worker runs

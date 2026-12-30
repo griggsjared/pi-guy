@@ -593,7 +593,9 @@ test("renders ANSI-themed footer within a narrow width and disposes its timer", 
     statuses.set("fast-mode", ansi("warning", "f"));
     assert.ok(rendered.render(120)[0].includes(` ${ansi("warning", "f")}`));
     contextTokens = 199_500;
-    assert.match(rendered.render(120)[0], /\x1b\[31m200k\/1m\x1b\[0m/);
+    assert.match(rendered.render(120)[0], /\x1b\[33m200k\/1m\x1b\[0m/);
+    contextTokens = 299_500;
+    assert.match(rendered.render(120)[0], /\x1b\[31m300k\/1m\x1b\[0m/);
     contextTokens = 1_250_000;
     contextWindow = 2_000_000;
     assert.match(rendered.render(120)[0], /\x1b\[31m1\.3m\/2m\x1b\[0m/);
