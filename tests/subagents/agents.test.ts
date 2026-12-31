@@ -290,6 +290,20 @@ test("the session profile ignores agent models but retains thinking and inactivi
   assert.equal(withoutThinking.thinkingLevel, undefined);
 });
 
+test("adaptive profiles reject malformed allowlists instead of falling back to fixed settings", () => {
+  for (const adaptiveModels of [
+    null,
+    {},
+    ["p/model"],
+    { model: ["low"] },
+    { "p/model": "low" },
+    { "p/model": [] },
+    { "p/model": ["low", "unknown"] },
+  ]) {
+    assert.throws(() => parseSubagentSettings({ profiles: { budget: { adaptiveModels } } }), /profile "budget"/);
+  }
+});
+
 test("invalid profiles and defaultProfile are ignored", () => {
   const settings = parseSubagentSettings({
     defaultProfile: "fast",

@@ -109,6 +109,34 @@ test("extension selects profiles explicitly and uses the headless fallback", asy
   await writeFile(join(agentsDir, "scout.md"), "---\nname: scout\nthinkingLevel: high\n---\nYou are a scout.");
   Object.defineProperty(globalThis, "__dirname", { configurable: true, value: extensionDir });
 
+  await t.test("invalid adaptive models disable subagents and report the profile at startup", async (t) => {
+    const profiles = { budget: { adaptiveModels: { "p/model": [] } } };
+    await writeFile(join(settingsDir, "pi-guy.json"), JSON.stringify({ subagents: { profiles } }));
+    const { handlers, on } = captureHandlers();
+    const { commands, registerCommand } = captureCommands();
+    const tools = spy();
+    const notify = spy();
+    const errors = t.mock.method(console, "error", () => {});
+    await subagentsExtension({
+      registerFlag: () => {},
+      registerTool: tools.fn,
+      registerCommand,
+      on,
+    } as unknown as ExtensionAPI);
+    assert.deepEqual(tools.calls, []);
+    assert.equal(commands.size, 0);
+
+    const start = handlers.get("session_start")![0]!;
+    await start({}, { hasUI: true, ui: { notify: notify.fn } });
+    const message = String(notify.calls[0]![0]);
+    assert.match(message, /Subagents disabled.*profile "budget".*p\/model/);
+    assert.deepEqual(notify.calls, [[message, "error"]]);
+    assert.equal(errors.mock.callCount(), 0);
+
+    await start({}, { hasUI: false });
+    assert.deepEqual(errors.mock.calls[0]!.arguments, [message]);
+  });
+
   const profiles = {
     primary: { defaults: { model: "primary/model" }, agents: {} },
     backup: { defaults: { model: "backup/model", fast: true }, agents: { scout: { thinkingLevel: "medium" } } },

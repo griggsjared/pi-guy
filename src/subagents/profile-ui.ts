@@ -4,17 +4,22 @@ import {
   fuzzyFilter,
   getKeybindings,
   Input,
+  Key,
+  matchesKey,
   SelectList,
   Text,
   truncateToWidth,
   visibleWidth,
 } from "@earendil-works/pi-tui";
 import type { Component } from "@earendil-works/pi-tui";
+import { drawerRows } from "../lib/drawer.ts";
 import { isFeatureEnabled } from "../lib/settings.ts";
 import { OFF_PROFILE_NAME, resolveAgentSettings, SESSION_PROFILE_NAME } from "./agents.ts";
 import type { AgentConfig, SubagentSettings } from "./agents.ts";
 import { PROFILE_ENTRY_TYPE } from "./constants.ts";
 import type { ResolveFastModel } from "./types.ts";
+
+const DEFAULT_TERMINAL_ROWS = 24;
 
 export interface ProfileCommandDeps {
   settings: SubagentSettings;
@@ -57,24 +62,29 @@ export async function chooseProfile(
           ? `${name} (built-in)`
           : name === OFF_PROFILE_NAME
             ? `${name} (no subagents)`
-            : name;
+            : profiles.settings.profiles[name]?.adaptiveModels
+              ? `${name} (adaptive)`
+              : name;
       return { value: name, label: name === current ? `${label} (active)` : label };
     });
     let previewName: string | undefined;
     let highlightedName: string | undefined;
+    let scrollTop = 0;
+    let viewportRows = 1;
+    let maxScroll = 0;
     // null marks a pending request; each provider is requested once per picker open.
     const usage = new Map<string, string | undefined | null>();
-    const providersFor = (profile: string) =>
-      profile === OFF_PROFILE_NAME
-        ? []
-        : [
-            ...new Set(
-              agents.flatMap((agent) => {
-                const model = resolveAgentSettings(agent, profiles.settings, profile).model ?? parentModel;
-                return model ? [model.split("/")[0]!] : [];
-              }),
-            ),
-          ];
+    const providersFor = (profile: string) => {
+      if (profile === OFF_PROFILE_NAME) return [];
+      const models = profiles.settings.profiles[profile]?.adaptiveModels;
+      const ids = models
+        ? Object.keys(models)
+        : agents.flatMap((agent) => {
+            const model = resolveAgentSettings(agent, profiles.settings, profile).model ?? parentModel;
+            return model ? [model] : [];
+          });
+      return [...new Set(ids.map((id) => id.split("/")[0]!))];
+    };
     const details: Component = {
       render(width: number) {
         if (!previewName) return [];
@@ -83,38 +93,58 @@ export async function chooseProfile(
             truncateToWidth(line, width, "…"),
           );
         }
-        const rows = [
-          ["Agent", "Model", "Thinking"],
-          ...agents.map((agent) => {
-            const resolved = resolveAgentSettings(agent, profiles.settings, previewName);
-            const model = resolved.model ?? parentModel;
-            const thinkingLevel = resolved.thinkingLevel ?? ctx.thinkingLevel;
-            const fastModel = resolveFastModel?.(ctx, { model, thinkingLevel, fast: resolved.fast });
-            return [
-              agent.name,
-              model ?? "child default",
-              (thinkingLevel ?? "child default") + (fastModel ? " fast" : ""),
-            ];
-          }),
-        ];
+        const models = profiles.settings.profiles[previewName]?.adaptiveModels;
         const gap = width >= 25 ? "  " : " ";
-        const available = Math.max(0, width - 2 * visibleWidth(gap));
-        const thinkingWidth = Math.min(
-          Math.max(...rows.map((row) => visibleWidth(row[2]!))),
-          available >= 21 ? Math.max(8, Math.floor(available / 3)) : Math.floor(available / 3),
-        );
-        const agentWidth = Math.min(
-          Math.max(...rows.map((row) => visibleWidth(row[0]!))),
-          available >= 21 ? Math.max(8, Math.floor((available - thinkingWidth) / 3)) : Math.floor(available / 3),
-        );
-        const columnWidths = [
-          agentWidth,
-          Math.min(
+        let rows: string[][];
+        let columnWidths: number[];
+        if (models) {
+          rows = [
+            ["Allowed model", "Thinking levels"],
+            ...Object.entries(models).map(([model, levels]) => [model, levels.join(", ")]),
+          ];
+          const available = Math.max(0, width - visibleWidth(gap));
+          const reservedThinkingWidth = Math.min(
             Math.max(...rows.map((row) => visibleWidth(row[1]!))),
-            Math.max(0, available - agentWidth - thinkingWidth),
-          ),
-          thinkingWidth,
-        ];
+            Math.floor(available / 2),
+          );
+          const modelWidth = Math.min(
+            Math.max(...rows.map((row) => visibleWidth(row[0]!))),
+            available - reservedThinkingWidth,
+          );
+          columnWidths = [modelWidth, available - modelWidth];
+        } else {
+          rows = [
+            ["Agent", "Model", "Thinking"],
+            ...agents.map((agent) => {
+              const resolved = resolveAgentSettings(agent, profiles.settings, previewName);
+              const model = resolved.model ?? parentModel;
+              const thinkingLevel = resolved.thinkingLevel ?? ctx.thinkingLevel;
+              const fastModel = resolveFastModel?.(ctx, { model, thinkingLevel, fast: resolved.fast });
+              return [
+                agent.name,
+                model ?? "child default",
+                (thinkingLevel ?? "child default") + (fastModel ? " fast" : ""),
+              ];
+            }),
+          ];
+          const available = Math.max(0, width - 2 * visibleWidth(gap));
+          const thinkingWidth = Math.min(
+            Math.max(...rows.map((row) => visibleWidth(row[2]!))),
+            available >= 21 ? Math.max(8, Math.floor(available / 3)) : Math.floor(available / 3),
+          );
+          const agentWidth = Math.min(
+            Math.max(...rows.map((row) => visibleWidth(row[0]!))),
+            available >= 21 ? Math.max(8, Math.floor((available - thinkingWidth) / 3)) : Math.floor(available / 3),
+          );
+          columnWidths = [
+            agentWidth,
+            Math.min(
+              Math.max(...rows.map((row) => visibleWidth(row[1]!))),
+              Math.max(0, available - agentWidth - thinkingWidth),
+            ),
+            thinkingWidth,
+          ];
+        }
         const usageRows = providersFor(previewName).flatMap((provider) => {
           const text = usage.get(provider);
           return text === undefined ? [] : [[provider, text ?? theme.fg("dim", "…")] as const];
@@ -122,7 +152,7 @@ export async function chooseProfile(
         const providerWidth = Math.max(0, ...usageRows.map(([provider]) => visibleWidth(provider)));
         return [
           "",
-          theme.fg("accent", theme.bold(`Resolved settings: ${previewName}`)),
+          theme.fg("accent", theme.bold(`${models ? "Adaptive profile" : "Resolved settings"}: ${previewName}`)),
           ...rows.map((row, index) => {
             const line = row
               .map((cell, column) => {
@@ -134,7 +164,7 @@ export async function chooseProfile(
               .trimEnd();
             return index === 0 ? theme.fg("muted", theme.bold(line)) : theme.fg("dim", line);
           }),
-          ...(agents.length === 0 ? [theme.fg("dim", "No agents discovered")] : []),
+          ...(!models && agents.length === 0 ? [theme.fg("dim", "No agents discovered")] : []),
           ...(usageRows.length === 0
             ? []
             : [
@@ -162,6 +192,7 @@ export async function chooseProfile(
       });
       list.onSelectionChange = (item) => {
         previewName = highlightedName = item.value;
+        scrollTop = maxScroll = 0;
         if (!profiles.requestUsage) return;
         for (const provider of providersFor(item.value)) {
           if (usage.has(provider)) continue;
@@ -191,17 +222,58 @@ export async function chooseProfile(
           : [truncateToWidth(theme.fg("warning", "  No matching profiles"), width, "…")],
       invalidate: () => list.invalidate(),
     });
-    container.addChild(details);
-    container.addChild(new Text(theme.fg("dim", "type to search • ↑↓ navigate • enter select • esc cancel"), 0, 0));
+    const controls = "type to search • ↑↓ navigate • enter select • esc cancel";
+    const help = new Text(theme.fg("dim", controls), 0, 0);
     return {
+      get capturesViewportInput() {
+        return maxScroll > 0;
+      },
       get focused() {
         return input.focused;
       },
       set focused(value: boolean) {
         input.focused = value;
       },
-      render: (width: number) => container.render(width),
-      invalidate: () => container.invalidate(),
+      render(width: number) {
+        const header = container.render(width);
+        const preview = details.render(width);
+        const footer = help.render(width);
+        const maxRows = drawerRows(tui.terminal?.rows ?? DEFAULT_TERMINAL_ROWS);
+        if (
+          !previewName ||
+          !profiles.settings.profiles[previewName]?.adaptiveModels ||
+          header.length + preview.length + footer.length <= maxRows
+        ) {
+          scrollTop = maxScroll = 0;
+          return [...header, ...preview, ...footer];
+        }
+
+        const [title, ...body] = preview.slice(1, -1);
+        const showHint = maxRows > 1;
+        const available = maxRows - Number(showHint);
+        const lines: string[] = [];
+        if (header.length + 1 < available) lines.push(...header);
+        else if (available > 2) lines.push(...input.render(width));
+        const showTitle = available > 1;
+        viewportRows = available - lines.length - Number(showTitle);
+        maxScroll = Math.max(0, body.length - viewportRows);
+        scrollTop = Math.min(scrollTop, maxScroll);
+        const visible = body.slice(scrollTop, scrollTop + viewportRows);
+        if (showTitle) {
+          const range = `${scrollTop + 1}-${scrollTop + visible.length}/${body.length}`;
+          lines.push(maxScroll > 0 ? `${title} ${theme.fg("dim", range)}` : title!);
+        }
+        lines.push(...visible);
+        if (showHint) {
+          const paging = maxScroll > 0 ? "PgUp/PgDn preview • " : "";
+          lines.push(theme.fg("dim", paging + controls));
+        }
+        return lines.map((line) => truncateToWidth(line, width, "…"));
+      },
+      invalidate() {
+        container.invalidate();
+        help.invalidate();
+      },
       handleInput(data: string) {
         const kb = getKeybindings();
         if (
@@ -211,6 +283,9 @@ export async function chooseProfile(
           kb.matches(data, "tui.select.cancel")
         ) {
           list.handleInput(data);
+        } else if (maxScroll > 0 && (matchesKey(data, Key.pageUp) || matchesKey(data, Key.pageDown))) {
+          const step = matchesKey(data, Key.pageUp) ? -viewportRows : viewportRows;
+          scrollTop = Math.min(maxScroll, Math.max(0, scrollTop + step));
         } else {
           const query = input.getValue();
           input.handleInput(data);

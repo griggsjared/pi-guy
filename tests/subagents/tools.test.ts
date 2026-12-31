@@ -3,7 +3,7 @@ import type { spawn } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
-import { discoverAgents } from "../../src/subagents/agents.ts";
+import { discoverAgents, parseSubagentSettings } from "../../src/subagents/agents.ts";
 import { QUESTION_ENTRY_TYPE } from "../../src/subagents/constants.ts";
 import type { createJobRegistry } from "../../src/subagents/registry.ts";
 import { createReplyTool, createResumeTool, createStatusTool } from "../../src/subagents/status-tools.ts";
@@ -38,9 +38,8 @@ test("tool description lists discovered agents and their descriptions", async ()
 });
 
 test("single and batch requests require exactly one valid mode", () => {
-  assert.deepEqual(resolveMode({ agent: "a", task: "t", title: "x" }), {
-    single: { agent: "a", task: "t", title: "x" },
-  });
+  const single = { agent: "a", task: "t", title: "x", model: "p/m", thinkingLevel: "low" };
+  assert.deepEqual(resolveMode(single), { single });
   assert.deepEqual(resolveMode({ tasks: [{ agent: "a", task: "t" }] }), {
     tasks: [{ agent: "a", task: "t" }],
   });
@@ -48,6 +47,7 @@ test("single and batch requests require exactly one valid mode", () => {
   assert.throws(() => resolveMode({ agent: "a" }), /exactly one mode/); // agent without task is not a single
   assert.throws(() => resolveMode({ agent: "a", task: "t", tasks: [{ agent: "a", task: "t" }] }), /exactly one mode/);
   assert.throws(() => resolveMode({ tasks: [] }), /at least one task/);
+  assert.throws(() => resolveMode({ tasks: [{ agent: "a", task: "t" }], model: "p/m" }), /on each task/);
 });
 
 test("overlapping tool launches deliver independently and clear only their own jobs", async (t) => {
@@ -258,6 +258,109 @@ test("cancelling profile confirmation returns a cancelled result", async () => {
   assert.match(result.content[0]?.type === "text" ? result.content[0].text : "", /no profile selected/i);
   assert.equal(confirmations, 1);
   assert.equal(calls.length, 0);
+});
+
+test("selecting an adaptive profile returns choices before starting the retried job", async (t) => {
+  const adaptiveModels = { "p/small": ["low", "medium"], "p/large": ["high"] };
+  const settings = parseSubagentSettings({ profiles: { budget: { adaptiveModels } } });
+  const child = new FakeChild();
+  const { spawnFn, calls } = fakeSpawnChildren([child]);
+  const { tool, registry, activeTickers, ctx, setActiveProfile } = makeTool({
+    spawnFn,
+    settings,
+    confirmProfile: async () => {
+      setActiveProfile("budget");
+      return true;
+    },
+  });
+  cleanupChildren(t, [child], activeTickers);
+  const task = { agent: "scout", task: "trace imports" };
+  await assert.rejects(tool.execute("first", task, undefined, undefined, ctx), (error: Error) => {
+    assert.match(error.message, /requires both model and thinkingLevel.*Retry/);
+    assert.match(error.message, /p\/small.*low.*medium/);
+    assert.match(error.message, /p\/large.*high/);
+    return true;
+  });
+  assert.equal(registry.get(1), undefined);
+
+  await tool.execute("retry", { ...task, model: "p/small", thinkingLevel: "medium" }, undefined, undefined, ctx);
+  await waitFor(() => child.stdin.writes.length > 0);
+  const args = calls[0]!.args;
+  assert.equal(args[args.indexOf("--model") + 1], "p/small");
+  assert.equal(args[args.indexOf("--thinking") + 1], "medium");
+  const check = child.stdin.commands()[0]!;
+  assert.equal(check.type, "get_state");
+  const data = { model: { provider: "p", id: "small", headers: { key: "private" } }, thinkingLevel: "medium" };
+  const response = { type: "response", id: check.id, command: check.type, success: true, data };
+  child.stdout.emit("data", Buffer.from(jsonEvent(response)));
+  assert.equal(child.stdin.commands()[1]!.message, "Task: trace imports");
+  child.finish(0);
+  await waitFor(() => activeTickers.size === 0);
+  assert.doesNotMatch(registry.get(1)!.error ?? "", /private/);
+});
+
+test("adaptive profiles validate the entire batch before queuing any job", async () => {
+  const adaptiveModels = { "p/small": ["low"], "p/large": ["high"] };
+  const settings = parseSubagentSettings({ profiles: { adaptive: { adaptiveModels } } });
+  const { tool, registry, ctx } = makeTool({ settings, activeProfile: "adaptive" });
+  const first = { agent: "scout", task: "one", model: "p/small", thinkingLevel: "low" };
+  for (const choice of [
+    { model: "p/other", thinkingLevel: "low" },
+    { model: "p/small", thinkingLevel: "high" },
+  ]) {
+    const tasks = [first, { agent: "scout", task: "two", ...choice }];
+    await assert.rejects(tool.execute("batch", { tasks }, undefined, undefined, ctx), /Task 2 \(scout\) cannot use/);
+    assert.equal(registry.get(1), undefined);
+  }
+});
+
+test("parallel tasks for the same agent use independent adaptive choices", async (t) => {
+  const adaptiveModels = { "p/small": ["low"], "p/large": ["high"] };
+  const settings = parseSubagentSettings({
+    profiles: { adaptive: { adaptiveModels, agents: { scout: { model: "p/fixed", thinkingLevel: "medium" } } } },
+  });
+  const children = [new FakeChild(), new FakeChild()];
+  const { spawnFn, calls } = fakeSpawnChildren(children);
+  const { tool, registry, activeTickers, ctx } = makeTool({ settings, activeProfile: "adaptive", spawnFn });
+  cleanupChildren(t, children, activeTickers);
+  const tasks = [
+    { agent: "scout", task: "one", model: "p/small", thinkingLevel: "low" },
+    { agent: "scout", task: "two", model: "p/large", thinkingLevel: "high" },
+  ];
+  await tool.execute("batch", { tasks }, undefined, undefined, ctx);
+  await waitFor(() => children.every((child) => child.stdin.writes.length > 0));
+  for (const [index, child] of children.entries()) {
+    const args = calls[index]!.args;
+    const model = args[args.indexOf("--model") + 1]!;
+    const thinkingLevel = args[args.indexOf("--thinking") + 1];
+    const check = child.stdin.commands()[0]!;
+    const data = { model: { provider: "p", id: model.split("/")[1] }, thinkingLevel };
+    const response = { type: "response", id: check.id, command: check.type, success: true, data };
+    child.stdout.emit("data", Buffer.from(jsonEvent(response)));
+  }
+  for (const [index, task] of tasks.entries()) {
+    const job = registry.get(index + 1)!;
+    assert.equal(job.model, task.model);
+    assert.equal(job.thinkingLevel, task.thinkingLevel);
+    const childIndex = children.findIndex((child) => child.stdin.commands()[1]!.message === `Task: ${task.task}`);
+    const args = calls[childIndex]!.args;
+    assert.equal(args[args.indexOf("--model") + 1], task.model);
+    assert.equal(args[args.indexOf("--thinking") + 1], task.thinkingLevel);
+    children[childIndex]!.finish(0);
+  }
+  await waitFor(() => activeTickers.size === 0);
+});
+
+test("fixed profiles reject adaptive choices", async () => {
+  const settings = parseSubagentSettings({ profiles: { fixed: { defaults: { model: "p/fixed" } } } });
+  const { tool, ctx } = makeTool({ settings, activeProfile: "fixed" });
+  const task = { agent: "scout", task: "one" };
+  for (const choice of [{ model: "p/other" }, { thinkingLevel: "high" }, { model: "p/other", thinkingLevel: "high" }]) {
+    await assert.rejects(
+      tool.execute("call", { ...task, ...choice }, undefined, undefined, ctx),
+      /Retry without model and thinkingLevel/,
+    );
+  }
 });
 
 test("agent settings override profile model and thinking defaults", async (t) => {

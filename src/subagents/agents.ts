@@ -17,6 +17,7 @@ export interface AgentSettings {
 }
 
 export interface SubagentProfile {
+  adaptiveModels?: Record<string, string[]>;
   defaults: AgentSettings;
   agents: Record<string, AgentSettings>;
 }
@@ -104,18 +105,38 @@ export async function resolveExtensionPaths(
   return paths;
 }
 
-function parseProfile(value: unknown): SubagentProfile | undefined {
+function parseProfile(profileName: string, value: unknown): SubagentProfile | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
   const config = value as Record<string, unknown>;
   if (config.enabled === false) return undefined;
-  const agents: Record<string, AgentSettings> = {};
+  const profile: SubagentProfile = { defaults: parseAgentSettings(config.defaults), agents: {} };
+  if (Object.hasOwn(config, "adaptiveModels")) {
+    const models = config.adaptiveModels;
+    const error = `Invalid adaptiveModels in profile "${profileName}": map provider/model IDs to thinking levels.`;
+    if (!models || typeof models !== "object" || Array.isArray(models) || !Object.keys(models).length) {
+      throw new Error(error);
+    }
+    profile.adaptiveModels = {};
+    for (const [model, levels] of Object.entries(models)) {
+      if (
+        !validModel(model) ||
+        !/^[^/]+\/.+$/.test(model) ||
+        !Array.isArray(levels) ||
+        levels.length === 0 ||
+        !levels.every(validThinkingLevel)
+      ) {
+        throw new Error(`${error} Invalid entry: "${model}".`);
+      }
+      profile.adaptiveModels[model] = [...new Set(levels)];
+    }
+  }
   if (config.agents && typeof config.agents === "object" && !Array.isArray(config.agents)) {
     for (const [name, settings] of Object.entries(config.agents)) {
       const parsed = parseAgentSettings(settings);
-      if (Object.keys(parsed).length > 0) agents[name] = parsed;
+      if (Object.keys(parsed).length > 0) profile.agents[name] = parsed;
     }
   }
-  return { defaults: parseAgentSettings(config.defaults), agents };
+  return profile;
 }
 
 export function parseSubagentSettings(value: unknown): SubagentSettings {
@@ -137,7 +158,7 @@ export function parseSubagentSettings(value: unknown): SubagentSettings {
         );
       }
       if (!isValidProfileName(name)) continue;
-      const parsed = parseProfile(profile);
+      const parsed = parseProfile(name, profile);
       if (parsed) profiles[name] = parsed;
     }
   }

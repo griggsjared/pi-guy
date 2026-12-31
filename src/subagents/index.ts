@@ -55,9 +55,16 @@ export default async function (pi: ExtensionAPI) {
   const agentsDir = join(__dirname, "..", "..", "resources", "subagents");
   const [agents, settings, agentsLocalEnabled] = await Promise.all([
     discoverAgents(agentsDir),
-    loadSubagentSettings(),
+    loadSubagentSettings().catch((error: unknown) => {
+      const message = `Subagents disabled. pi-guy.json: ${error instanceof Error ? error.message : String(error)}`;
+      pi.on("session_start", (_event, ctx) => {
+        if (ctx.hasUI) ctx.ui.notify(message, "error");
+        else console.error(message);
+      });
+    }),
     isFeatureEnabled("agents-local"),
   ]);
+  if (!settings) return;
   // Children run with --no-extensions, so AGENTS.local.md loading must be re-added by path.
   const extensionPaths = [
     ...(agentsLocalEnabled ? [join(__dirname, "..", "agents-local", "index.ts")] : []),

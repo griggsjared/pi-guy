@@ -7,7 +7,7 @@ import { Check } from "typebox/value";
 import { parseSubagentSettings, SESSION_PROFILE_NAME } from "../../src/subagents/agents.ts";
 import type { AgentConfig } from "../../src/subagents/agents.ts";
 import { EMPTY_USAGE, PROFILE_ENTRY_TYPE } from "../../src/subagents/constants.ts";
-import { confirmSubagentProfile } from "../../src/subagents/profile-ui.ts";
+import { chooseProfile, confirmSubagentProfile } from "../../src/subagents/profile-ui.ts";
 import { createJobRegistry } from "../../src/subagents/registry.ts";
 import {
   createCancelTool,
@@ -19,7 +19,7 @@ import {
 import { formatLocalTime } from "../../src/subagents/tail.ts";
 import { captureCommands } from "../helpers/pi.ts";
 import { fakeTheme, taggedTheme as createTaggedTheme } from "../helpers/theme.ts";
-import { waitFor } from "../helpers/wait.ts";
+import { flush, waitFor } from "../helpers/wait.ts";
 import { responseEvent } from "./fake-child.ts";
 import { AGENT, makeTool, cleanupChildren, customProfilePicker, renderAtWidth, renderText } from "./helpers.ts";
 
@@ -1209,6 +1209,9 @@ test("subagent-profile picker shows one usage line per distinct provider, reques
         agents: { worker: { model: "openai-codex/b" }, helper: { model: "untracked/c" } },
       },
       other: { defaults: { model: "openai-codex/x" }, agents: {} },
+      flexible: {
+        adaptiveModels: { "openai-codex/x": ["low", "high"], "google/y": ["medium"], "google/z": ["off", "low"] },
+      },
     },
   });
   const agents = [AGENT, { ...AGENT, name: "worker" }, { ...AGENT, name: "helper" }, { ...AGENT, name: "extra" }];
@@ -1266,6 +1269,16 @@ test("subagent-profile picker shows one usage line per distinct provider, reques
           component.handleInput!("\u0015");
           assert.match(renderText(component), /→ other/);
           assert.deepEqual(requests, ["anthropic", "openai-codex", "untracked"]);
+          component.handleInput!("\u001b[B");
+          const preview = renderText(component);
+          assert.match(preview, /→ flexible \(adaptive\)/);
+          assert.match(preview, /openai-codex\/x +low, high/);
+          assert.match(preview, /google\/y +medium/);
+          assert.match(preview, /google\/z +off, low/);
+          assert.doesNotMatch(preview, /scout|worker|helper|extra/);
+          assert.ok(component.render(20).every((line) => visibleWidth(line) <= 20));
+          assert.deepEqual(usageLines(component), ["openai-codex  b:$4.20", "google        …"]);
+          assert.deepEqual(requests, ["anthropic", "openai-codex", "untracked", "google"]);
           component.handleInput!("\u001b");
         },
         () => {
@@ -1274,6 +1287,75 @@ test("subagent-profile picker shows one usage line per distinct provider, reques
       ),
     },
   } as unknown as ExtensionCommandContext);
+});
+
+test("subagent-profile picker pages through all adaptive models and provider usage", async () => {
+  const providers = Array.from({ length: 24 }, (_, index) => `p${index}`);
+  const adaptiveModels = Object.fromEntries(providers.map((provider) => [`${provider}/model`, ["low", "high"]]));
+  const terminal = { columns: 80, rows: 24 };
+  const ready = Promise.withResolvers<Component>();
+  const ctx = {
+    ui: {
+      custom: (factory: Parameters<ExtensionContext["ui"]["custom"]>[0]) =>
+        new Promise((done) => {
+          const tui = { terminal, requestRender: () => {} };
+          ready.resolve(factory(tui as never, fakeTheme() as never, {} as never, done));
+        }),
+    },
+  } as unknown as ExtensionContext;
+  const pending = chooseProfile(
+    {} as ExtensionAPI,
+    {
+      settings: parseSubagentSettings({ profiles: { first: { adaptiveModels }, second: { adaptiveModels } } }),
+      discover: async () => [],
+      getActiveProfile: () => "first",
+      setActiveProfile: () => assert.fail("previewing must not switch profiles"),
+      requestUsage: async (provider) => `usage-${provider}`,
+    },
+    ctx,
+  );
+  const picker = await ready.promise;
+  await flush();
+  const render = () => {
+    const lines = picker.render(terminal.columns);
+    assert.ok(lines.length <= terminal.rows);
+    assert.ok(lines.every((line) => visibleWidth(line) <= terminal.columns));
+    return lines.join("\n");
+  };
+  const first = render();
+  assert.match(first, /PgUp\/PgDn/);
+  assert.match(first, /p0\/model +low, high/);
+  picker.handleInput!("\u001b[6~");
+  assert.notEqual(render(), first);
+  picker.handleInput!("\u001b[5~");
+  assert.equal(render(), first);
+
+  const pages = [first];
+  while (pages.length <= providers.length * 2) {
+    picker.handleInput!("\u001b[6~");
+    const page = render();
+    if (page === pages.at(-1)) break;
+    assert.match(page, /→ first \(adaptive\)/);
+    pages.push(page);
+  }
+  const preview = pages.join("\n");
+  for (const provider of providers) {
+    assert.match(preview, new RegExp(`^${provider}/model +low, high$`, "m"));
+    assert.match(preview, new RegExp(`^${provider} +usage-${provider}$`, "m"));
+  }
+  terminal.rows = 6;
+  terminal.columns = 32;
+  const compact = render();
+  assert.match(compact, /PgUp\/PgDn/);
+  picker.handleInput!("\u001b[6~");
+  assert.notEqual(render(), compact);
+  terminal.rows = 24;
+  terminal.columns = 80;
+  assert.match(render(), /usage-p23/);
+  picker.handleInput!("\u001b[B");
+  assert.match(render(), /Adaptive profile: second[\s\S]*p0\/model/);
+  picker.handleInput!("\u001b");
+  assert.equal(await pending, undefined);
 });
 
 test("profile confirmation gates the first launch and persists the choice", async () => {
