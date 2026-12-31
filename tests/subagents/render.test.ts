@@ -529,7 +529,7 @@ test("message and entry renderers render results and parent questions", () => {
   assert.match(taggedResult, /\[accent\]#7 a/);
   assert.match(taggedResult, /\[muted\] \(1s\)/);
   assert.match(taggedResult, /\[dim\]: t/);
-  assert.ok(taggedResult.includes("p/m:high[/dim][warning] f[/warning]"));
+  assert.ok(taggedResult.includes("p/m:high fast[/dim]"));
 
   const taggedQuestion = renderText(questionRenderer!(questionMessage, { ...options, expanded: true }, taggedTheme));
   assert.match(taggedQuestion, /\[warning\]\? /);

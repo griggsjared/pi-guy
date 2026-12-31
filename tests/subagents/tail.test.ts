@@ -256,12 +256,9 @@ test("/subagent-tail opens a live overlay and follows new events", async (t) => 
   registry.updateLive(id, { fast: true });
   t.mock.timers.tick(250);
   assert.ok(renderRequests > beforeFast);
+  assert.ok(component.render(56).some((line) => line.includes("Usage (fast): 2 turns")));
   theme.fg = taggedTheme().fg;
-  assert.ok(
-    renderText(component).includes(
-      "[dim]Usage: 2 turns ↑1.5k openai-codex/gpt-6.3-astra:high[/dim][warning] f[/warning]",
-    ),
-  );
+  assert.ok(renderText(component).includes("[dim]Usage (fast): 2 turns ↑1.5k openai-codex/gpt-6.3-astra:high[/dim]"));
 
   component.handleInput!("q");
   await pending;

@@ -201,9 +201,7 @@ function renderResult(
       ? theme.fg("warning", ` — cancelled (${details.cancellationReason})`)
       : "";
   const headLine = `${prefix}${theme.fg("muted", ` (${details.duration})`)}${titleText}${taskFallback}${cancellation}`;
-  const statsLine = usageStr
-    ? theme.fg("dim", usageStr) + (details.fast === true ? theme.fg("warning", " f") : "")
-    : undefined;
+  const statsLine = usageStr ? theme.fg("dim", usageStr + (details.fast === true ? " fast" : "")) : undefined;
 
   if (expanded) {
     const box = new Box(outputPad, 1, (t) => theme.bg("customMessageBg", t));

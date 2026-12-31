@@ -261,17 +261,17 @@ function renderStatusSections(lines: StatusLine[], theme: Theme): Component {
             return (
               theme.fg(line.color, `${line.icon} `) +
               theme.fg("accent", `#${line.jobId} ${line.agent}`) +
-              (line.fast === true
-                ? theme.fg("muted", ` (${line.meta}`) + theme.fg("warning", " f") + theme.fg("muted", ")")
-                : theme.fg("muted", ` (${line.meta})`)) +
+              theme.fg("muted", ` (${line.meta}${line.fast === true ? " fast" : ""})`) +
               theme.fg("dim", `: ${line.label}`) +
               (line.progress === undefined ? "" : theme.fg("muted", ` — ${line.progress}`))
             );
           case "field":
             return (
               theme.fg("muted", `${line.label}:`) +
-              theme.fg(fieldValueColor(line.label, line.value), line.value ? ` ${line.value}` : "") +
-              (line.fast === true ? theme.fg("warning", " f") : "")
+              theme.fg(
+                fieldValueColor(line.label, line.value),
+                line.value ? ` ${line.value}${line.fast === true ? " fast" : ""}` : "",
+              )
             );
           case "output":
             return line.text

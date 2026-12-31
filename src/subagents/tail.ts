@@ -177,7 +177,7 @@ export class SubagentTail implements Component {
     if (!job) return "";
     const usage = formatUsageStats(job.usage, job.model, job.thinkingLevel);
     if (!usage) return "";
-    return this.theme.fg("dim", `Usage: ${usage}`) + (job.fast ? this.theme.fg("warning", " f") : "");
+    return this.theme.fg("dim", `Usage${job.fast ? " (fast)" : ""}: ${usage}`);
   }
 
   private poll(): void {

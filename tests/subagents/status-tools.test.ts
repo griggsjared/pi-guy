@@ -53,13 +53,13 @@ test("subagent status includes compact model and effort and marks fast jobs only
   const theme = createTaggedTheme() as never;
   const options = { expanded: false, isPartial: false };
   const list = renderAtWidth(tool.renderResult!(result, options, theme, {} as never), 200);
-  assert.ok(list.includes(":minimal[/muted][warning] f[/warning]"));
-  assert.ok(list.includes(":high[/muted][warning] f[/warning]"));
+  assert.ok(list.includes(":minimal fast)[/muted]"));
+  assert.ok(list.includes(":high fast)[/muted]"));
 
   const detail = await tool.execute("call2", { jobId: id }, undefined, undefined, {} as never);
   assert.match(detail.details.text, /Usage: 1 turn openai-codex\/gpt-5\.6-luna:high$/m);
   const rendered = renderText(tool.renderResult!(detail, options, theme, { args: { jobId: id } } as never));
-  assert.ok(rendered.includes(":high[/dim][warning] f[/warning]"));
+  assert.ok(rendered.includes(":high fast[/dim]"));
 });
 
 test("subagent status with a jobId appends bounded incremental events", async () => {
