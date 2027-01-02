@@ -140,9 +140,9 @@ export function parseSubagentSettings(value: unknown): SubagentSettings {
 
   if (config.profiles && typeof config.profiles === "object" && !Array.isArray(config.profiles)) {
     for (const [name, profile] of Object.entries(config.profiles)) {
-      if (name === SESSION_PROFILE_NAME) {
+      if (name === SESSION_PROFILE_NAME && Object.keys(profile ?? {}).join() !== "adaptiveEffort") {
         throw new Error(
-          `Invalid subagent configuration: profile name "${SESSION_PROFILE_NAME}" is reserved for the built-in session profile.`,
+          `Invalid subagent configuration: profile name "${SESSION_PROFILE_NAME}" is reserved for the built-in session profile, which accepts only adaptiveEffort.`,
         );
       }
       if (name === OFF_PROFILE_NAME) {

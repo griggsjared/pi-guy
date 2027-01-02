@@ -317,8 +317,10 @@ test("invalid profiles and defaultProfile are ignored", () => {
   assert.deepEqual(settings.profiles.slow!.defaults, { model: "slow/model" });
 });
 
-test("session and off remain reserved for disabled or malformed profiles", () => {
-  for (const profile of [{}, { enabled: false }, null]) {
+test("off is reserved, and session accepts only adaptive effort", () => {
+  const { session } = parseSubagentSettings({ profiles: { session: { adaptiveEffort: ["low"] } } }).profiles;
+  assert.deepEqual(session, { adaptiveEffort: ["low"], defaults: {}, agents: {} });
+  for (const profile of [{}, { enabled: false }, null, { adaptiveEffort: ["low"], defaults: { model: "p/m" } }]) {
     assert.throws(
       () => parseSubagentSettings({ profiles: { session: profile } }),
       /profile name "session" is reserved/,
