@@ -2,13 +2,15 @@ import type { spawn } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { clampThinkingLevel } from "@earendil-works/pi-ai";
+import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Container, Text, truncateToWidth } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import type { Static } from "typebox";
 import { formatDuration } from "../lib/format.ts";
 import { isFeatureEnabled } from "../lib/settings.ts";
-import { OFF_PROFILE_NAME, resolveAgentSettings } from "./agents.ts";
+import { chooseEffort, effortParams, getSubagentProfile, OFF_PROFILE_NAME, resolveAgentSettings } from "./agents.ts";
 import type { AgentConfig, SubagentSettings } from "./agents.ts";
 import {
   CANCELLED_EXIT_CODE,
@@ -50,56 +52,54 @@ function questionSummary(question: SubagentQuestion): string {
     : flattened;
 }
 
-const adaptiveChoice = {
-  model: Type.Optional(
-    Type.String({ description: "Adaptive profiles only: omit until the tool returns allowed provider/model choices" }),
-  ),
-  thinkingLevel: Type.Optional(Type.String({ description: "Adaptive profiles only: allowed effort for this model" })),
-};
+function subagentParams(settings: SubagentSettings) {
+  const TaskItem = Type.Object({
+    agent: Type.String({ description: "Agent name to invoke" }),
+    task: Type.String({ description: "Task to delegate to the agent" }),
+    title: Type.Optional(Type.String({ description: "Short display title for results and history" })),
+    ...effortParams(settings, "Effort for this task; overrides the top-level thinkingLevel."),
+  });
+  return Type.Object({
+    agent: Type.Optional(
+      Type.String({
+        description: "Agent name to invoke (single mode)",
+      }),
+    ),
+    task: Type.Optional(
+      Type.String({
+        description: "Task to delegate (single mode)",
+      }),
+    ),
+    title: Type.Optional(
+      Type.String({
+        description: "Short display title for results and history (single mode)",
+      }),
+    ),
+    tasks: Type.Optional(
+      Type.Array(TaskItem, {
+        description: "Array of tasks to run in parallel",
+        minItems: 1,
+      }),
+    ),
+    concurrency: Type.Optional(
+      Type.Integer({
+        minimum: 1,
+        maximum: MAX_PARALLEL,
+        default: DEFAULT_CONCURRENCY,
+        description: "Maximum number of parallel tasks",
+      }),
+    ),
+    ...effortParams(
+      settings,
+      "Effort for this launch. Leave it out to use the agent's default, unless the task is clearly easier or harder than usual for that agent.",
+    ),
+  });
+}
 
-const TaskItem = Type.Object({
-  ...adaptiveChoice,
-  agent: Type.String({ description: "Agent name to invoke" }),
-  task: Type.String({ description: "Task to delegate to the agent" }),
-  title: Type.Optional(Type.String({ description: "Short display title for results and history" })),
-});
-
-const SubagentParams = Type.Object({
-  ...adaptiveChoice,
-  agent: Type.Optional(
-    Type.String({
-      description: "Agent name to invoke (single mode)",
-    }),
-  ),
-  task: Type.Optional(
-    Type.String({
-      description: "Task to delegate (single mode)",
-    }),
-  ),
-  title: Type.Optional(
-    Type.String({
-      description: "Short display title for results and history (single mode)",
-    }),
-  ),
-  tasks: Type.Optional(
-    Type.Array(TaskItem, {
-      description: "Array of tasks to run in parallel",
-      minItems: 1,
-    }),
-  ),
-  concurrency: Type.Optional(
-    Type.Integer({
-      minimum: 1,
-      maximum: MAX_PARALLEL,
-      default: DEFAULT_CONCURRENCY,
-      description: "Maximum number of parallel tasks",
-    }),
-  ),
-});
-
-type SubagentParamsType = Static<typeof SubagentParams>;
-type TaskItemType = Static<typeof TaskItem>;
-type ResolvedAgent = AgentConfig & { profile?: string };
+type SubagentParamsSchema = ReturnType<typeof subagentParams>;
+type SubagentParamsType = Static<SubagentParamsSchema>;
+type TaskItemType = NonNullable<SubagentParamsType["tasks"]>[number];
+type ResolvedAgent = AgentConfig & { profile?: string; allowedEffort?: string[] };
 type LaunchMetadata = Pick<ResolvedAgent, "model" | "thinkingLevel" | "profile">;
 
 type Mode = { single: TaskItemType; tasks?: never } | { single?: never; tasks: TaskItemType[] };
@@ -150,20 +150,33 @@ function argsTargets(args: SubagentParamsType | undefined): SubagentToolTarget[]
 }
 
 export function resolveMode(params: SubagentParamsType): Mode {
-  const { agent, task, title, model, thinkingLevel, tasks } = params;
-  const single = agent && task ? { agent, task, title, model, thinkingLevel } : undefined;
+  const { agent, task, title, tasks } = params;
+  const single = agent && task ? { agent, task, title } : undefined;
   if (tasks && tasks.length === 0) {
     throw new Error("tasks[] must contain at least one task");
   }
   if (single && tasks) {
     throw new Error("Provide exactly one mode: either agent+task (single) or tasks[] (parallel).");
   }
-  if (tasks && (model !== undefined || thinkingLevel !== undefined)) {
-    throw new Error("For parallel launches, put model and thinkingLevel on each task, not on the batch.");
-  }
   if (single) return { single };
   if (tasks) return { tasks };
   throw new Error("Provide exactly one mode: either agent+task (single) or tasks[] (parallel).");
+}
+
+/**
+ * The agent's default plus the listed levels its model supports. Pi raises an unsupported level to the next one up, so
+ * passing it on could exceed the list, such as xhigh running as max.
+ */
+function allowedLevels(
+  ctx: ExtensionContext,
+  listed: string[],
+  model: string | undefined,
+  defaultLevel: string | undefined,
+): string[] {
+  const [provider = "", ...id] = model?.split("/") ?? [];
+  const found = ctx.modelRegistry.find(provider, id.join("/"));
+  const supported = listed.filter((level) => found && clampThinkingLevel(found, level as ModelThinkingLevel) === level);
+  return [...new Set([...(defaultLevel ? [defaultLevel] : []), ...supported])];
 }
 
 function failedResult(
@@ -466,7 +479,7 @@ export interface SubagentToolDeps {
   spawnFn?: typeof spawn;
 }
 
-export function createSubagentTool(deps: SubagentToolDeps): ToolDefinition<typeof SubagentParams, SubagentToolDetails> {
+export function createSubagentTool(deps: SubagentToolDeps): ToolDefinition<SubagentParamsSchema, SubagentToolDetails> {
   const mailbox = new CompletionMailbox(deps.pi);
   deps.pi.on("agent_settled", (_event, ctx) => mailbox.flush(() => ctx.isIdle()));
 
@@ -474,7 +487,7 @@ export function createSubagentTool(deps: SubagentToolDeps): ToolDefinition<typeo
     name: "subagent",
     label: "Subagent Launch",
     description: buildDescription(deps.agents),
-    parameters: SubagentParams,
+    parameters: subagentParams(deps.settings),
     exposure: "model-only",
     promptGuidelines: buildGuidelines(deps.agents),
     // The profile gate below opens a modal picker on first use; parallel tool
@@ -512,34 +525,40 @@ export function createSubagentTool(deps: SubagentToolDeps): ToolDefinition<typeo
       const defaultModel = formatModel(ctx.model);
       const parentThinkingLevel = ctx.thinkingLevel;
       const mode = resolveMode(params);
-      const adaptiveModels = profile ? deps.settings.profiles[profile]?.adaptiveModels : undefined;
+      const adaptiveEffort = getSubagentProfile(deps.settings, profile).adaptiveEffort;
+      const effortWarnings = new Set<string>();
       const agents = await deps.discover();
       const agentByName = new Map(agents.map((a) => [a.name, a]));
       const available = agents.map((a) => a.name).join(", ") || "none";
-      const resolveTask = ({ agent, model, thinkingLevel }: TaskItemType, index = 0): ResolvedAgent | undefined => {
-        if (adaptiveModels) {
-          const missing = !model || !thinkingLevel;
-          if (missing || !Object.hasOwn(adaptiveModels, model) || !adaptiveModels[model]!.includes(thinkingLevel)) {
-            const reason = missing ? "requires both model and thinkingLevel" : `cannot use ${model}:${thinkingLevel}`;
-            throw new Error(
-              `No jobs started. Task ${index + 1} (${agent}) ${reason} in profile "${profile}". ` +
-                `Retry with a pair per task: ${JSON.stringify(adaptiveModels)}. ` +
-                "Prefer cheaper models and lower effort for routine work.",
-            );
-          }
-        } else if (model !== undefined || thinkingLevel !== undefined) {
-          throw new Error("This profile is not adaptive. Retry without model and thinkingLevel.");
-        }
+      const resolveTask = ({ agent, thinkingLevel }: TaskItemType): ResolvedAgent | undefined => {
         const config = agentByName.get(agent);
         if (!config) return undefined;
         const resolved = resolveAgentSettings(config, deps.settings, profile);
-        return {
-          ...resolved,
-          model: model ?? resolved.model ?? defaultModel,
-          thinkingLevel: thinkingLevel ?? resolved.thinkingLevel ?? parentThinkingLevel,
-          profile,
-        };
+        const model = resolved.model ?? defaultModel;
+        const defaultLevel = resolved.thinkingLevel ?? parentThinkingLevel;
+        const allowedEffort = adaptiveEffort && allowedLevels(ctx, adaptiveEffort, model, defaultLevel);
+        const { newEffort, warning } = chooseEffort(
+          { agent, profile, model, thinkingLevel: defaultLevel, allowedEffort },
+          thinkingLevel ?? params.thinkingLevel,
+        );
+        if (warning) effortWarnings.add(warning);
+        return { ...resolved, model, thinkingLevel: newEffort ?? defaultLevel, allowedEffort, profile };
       };
+      const effortLabel = (agent: ResolvedAgent | undefined) =>
+        agent?.allowedEffort
+          ? ` (effort: ${agent.thinkingLevel ?? "model default"}; allowed: ${agent.allowedEffort.join(", ")})`
+          : "";
+      const effortNotes = () =>
+        [
+          ...effortWarnings,
+          ...(adaptiveEffort
+            ? [
+                "To change a job's effort, pass thinkingLevel to subagent_send while it runs or to subagent_resume after it finishes.",
+              ]
+            : []),
+        ]
+          .map((note) => `\n${note}`)
+          .join("");
       const { registry, activeTickers } = deps;
       deps.onUiContext(ctx);
       const refresh = () => deps.refresh(ctx);
@@ -591,17 +610,19 @@ export function createSubagentTool(deps: SubagentToolDeps): ToolDefinition<typeo
       // Failures are returned as failed results, except spawn-level failures
       // which reject and are recorded here.
       const resumeJob = (agent: ResolvedAgent, task: string, jobId: number, title: string | undefined, dir: string) => {
-        return (message: string): void => {
+        return (message: string, thinkingLevel?: string): void => {
           if (deps.getActiveProfile() === OFF_PROFILE_NAME) {
             throw new Error("Resume blocked: the user turned subagents off. Do the work without subagents.");
           }
+          const resumed = { ...agent, thinkingLevel: thinkingLevel ?? registry.get(jobId)?.thinkingLevel };
           registry.reopen(jobId);
+          registry.updateLive(jobId, { thinkingLevel: resumed.thinkingLevel });
           registry.appendEvent(jobId, { kind: "state", summary: `resumed: ${message}` });
           const resumeBatch = new Batch({ pi: deps.pi, registry, refresh, mailbox, isIdle: () => ctx.isIdle() });
           resumeBatch.addJob(jobId);
           refresh();
           const stopTicker = startTicker(activeTickers, refresh);
-          launchOne(agent, task, jobId, title, resumeBatch, { dir, resumeMessage: message })
+          launchOne(resumed, task, jobId, title, resumeBatch, { dir, resumeMessage: message })
             .then((r) => {
               stopTicker();
               resumeBatch.deliverResult(jobId, r);
@@ -609,7 +630,7 @@ export function createSubagentTool(deps: SubagentToolDeps): ToolDefinition<typeo
             })
             .catch((err) => {
               stopTicker();
-              resumeBatch.sendError(agent.name, task, title, err, agent, jobId);
+              resumeBatch.sendError(agent.name, task, title, err, resumed, jobId);
               resumeBatch.finishOne();
             });
         };
@@ -643,7 +664,6 @@ export function createSubagentTool(deps: SubagentToolDeps): ToolDefinition<typeo
           registry.updateLive(jobId, { fast: !!fastModel });
           const launched = await runSubagent(agent, task, ctx.cwd, defaultModel, {
             fastModel,
-            verifyModelAndEffort: !!adaptiveModels,
             thinkingLevel: agent.thinkingLevel,
             title,
             bridgeExtensionPath: deps.bridgeExtensionPath,
@@ -730,7 +750,10 @@ export function createSubagentTool(deps: SubagentToolDeps): ToolDefinition<typeo
         // Results are delivered later via sendMessage with the custom renderer.
         return {
           content: [
-            { type: "text", text: `Launched **${agent.name}** subagent #${jobId}: "${single.title ?? single.task}"` },
+            {
+              type: "text",
+              text: `Launched **${agent.name}** subagent #${jobId}${effortLabel(agent)}: "${single.title ?? single.task}"${effortNotes()}`,
+            },
           ],
           details: {
             agent: agent.name,
@@ -748,7 +771,7 @@ export function createSubagentTool(deps: SubagentToolDeps): ToolDefinition<typeo
       }
 
       const tasks = mode.tasks;
-      const resolvedTasks = tasks.map((task, index) => ({ task, agent: resolveTask(task, index) }));
+      const resolvedTasks = tasks.map((task) => ({ task, agent: resolveTask(task) }));
       const unknownCount = resolvedTasks.filter(({ agent }) => !agent).length;
       if (unknownCount === tasks.length) {
         throw new Error(`Unknown agent(s): ${[...new Set(tasks.map((t) => t.agent))].join(", ")}`);
@@ -795,14 +818,15 @@ export function createSubagentTool(deps: SubagentToolDeps): ToolDefinition<typeo
         .catch((err) => console.error("subagents: batch execution failed", err));
 
       const skipped = unknownCount > 0 ? `, ${unknownCount} skipped (unknown agent)` : "";
-      const launchedLines = tasks.map(
-        (task, index) => `- #${jobIds[index]} ${task.agent}: "${task.title ?? task.task}"`,
+      const launchedLines = resolvedTasks.map(
+        ({ task, agent }, index) =>
+          `- #${jobIds[index]} ${task.agent}${effortLabel(agent)}: "${task.title ?? task.task}"`,
       );
       return {
         content: [
           {
             type: "text",
-            text: `Launched ${tasks.length - unknownCount} subagents in parallel${skipped}:\n${launchedLines.join("\n")}`,
+            text: `Launched ${tasks.length - unknownCount} subagents in parallel${skipped}:\n${launchedLines.join("\n")}${effortNotes()}`,
           },
         ],
         details: {

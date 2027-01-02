@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Box, visibleWidth } from "@earendil-works/pi-tui";
+import { parseSubagentSettings } from "../../src/subagents/agents.ts";
 import { EMPTY_USAGE, ENTRY_TYPE, QUESTION_ENTRY_TYPE } from "../../src/subagents/constants.ts";
 import { createJobRegistry } from "../../src/subagents/registry.ts";
 import { refreshUi } from "../../src/subagents/render.ts";
@@ -625,7 +626,7 @@ test("renderers preserve card backgrounds through ellipsis and padding", () => {
   const { tool: launchTool } = makeTool();
   const sendRegistry = createJobRegistry();
   const sendJobId = sendRegistry.add("scout", "send task");
-  const sendTool = createSendTool({ registry: sendRegistry });
+  const sendTool = createSendTool({ registry: sendRegistry, settings: parseSubagentSettings({}) });
   const launchCall = launchTool.renderCall!(
     {
       agent: "scout",

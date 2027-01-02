@@ -11,7 +11,8 @@ import { Type } from "typebox";
 import { SUBAGENT_PROFILE_PICKER_EVENT } from "../lib/events.ts";
 import type { SubagentProfilePickerRequest } from "../lib/events.ts";
 import { formatDuration } from "../lib/format.ts";
-import { OFF_PROFILE_NAME } from "./agents.ts";
+import { chooseEffort, effortParams, getSubagentProfile, OFF_PROFILE_NAME } from "./agents.ts";
+import type { SubagentSettings } from "./agents.ts";
 import { DEFAULT_TERMINAL_COLUMNS, MIN_DISPLAY_DURATION_MS, PROFILE_ENTRY_TYPE } from "./constants.ts";
 import { capOutput, formatUsageStats, normalizeTitle, shortLabel, toolCallLabel } from "./format.ts";
 import { chooseProfile } from "./profile-ui.ts";
@@ -49,15 +50,21 @@ const CancelParams = Type.Object({
   jobId: Type.Optional(Type.Integer({ minimum: 1 })),
   all: Type.Optional(Type.Boolean()),
 });
-const SendParams = Type.Object({
-  jobId: Type.Integer({ minimum: 1 }),
-  message: Type.String({ minLength: 1 }),
-  deliverAs: Type.Union([Type.Literal("steer"), Type.Literal("followUp")]),
-});
-const ResumeParams = Type.Object({
-  jobId: Type.Integer({ minimum: 1 }),
-  message: Type.String({ minLength: 1, description: "What the child should do next, with any context it lacked" }),
-});
+function sendParams(settings: SubagentSettings) {
+  return Type.Object({
+    jobId: Type.Integer({ minimum: 1 }),
+    message: Type.String({ minLength: 1 }),
+    deliverAs: Type.Union([Type.Literal("steer"), Type.Literal("followUp")]),
+    ...effortParams(settings, "New effort from the child's next turn. Leave it out to keep the current effort."),
+  });
+}
+function resumeParams(settings: SubagentSettings) {
+  return Type.Object({
+    jobId: Type.Integer({ minimum: 1 }),
+    message: Type.String({ minLength: 1, description: "What the child should do next, with any context it lacked" }),
+    ...effortParams(settings, "New effort for the resumed job. Leave it out to keep the current effort."),
+  });
+}
 const ReplyParams = Type.Object({
   jobId: Type.Integer({ minimum: 1 }),
   questionId: Type.String({ minLength: 1 }),
@@ -710,7 +717,15 @@ export function createCancelTool(deps: {
   };
 }
 
-export function createSendTool(deps: { registry: JobRegistry }): ToolDefinition<typeof SendParams, SendToolDetails> {
+function effortNote(newEffort: string | undefined, warning: string | undefined): string {
+  if (warning) return ` ${warning}`;
+  return newEffort ? ` Effort set to ${newEffort}.` : "";
+}
+
+export function createSendTool(deps: {
+  registry: JobRegistry;
+  settings: SubagentSettings;
+}): ToolDefinition<ReturnType<typeof sendParams>, SendToolDetails> {
   return {
     name: "subagent_send",
     label: "Subagent Send",
@@ -718,15 +733,21 @@ export function createSendTool(deps: { registry: JobRegistry }): ToolDefinition<
     promptGuidelines: [
       'Use subagent_send only for running jobs: "steer" adjusts the current run, "followUp" queues another child turn. It does not answer questions; use subagent_reply.',
     ],
-    parameters: SendParams,
+    parameters: sendParams(deps.settings),
     async execute(_toolCallId, params, _signal, _onUpdate, _ctx) {
       if (!params.message.trim()) throw new Error("Subagent message cannot be empty.");
       const job = deps.registry.get(params.jobId);
       if (!job) throw new Error(`Unknown subagent job ID: ${params.jobId}`);
-      await deps.registry.send(params.jobId, params.message, params.deliverAs);
+      const { newEffort, warning } = chooseEffort(job, params.thinkingLevel);
+      await deps.registry.send(params.jobId, params.message, params.deliverAs, newEffort);
       const mode = params.deliverAs === "followUp" ? "follow-up" : "steering";
       return {
-        content: [{ type: "text", text: `Sent ${mode} message to subagent ${jobTarget(job)}.` }],
+        content: [
+          {
+            type: "text",
+            text: `Sent ${mode} message to subagent ${jobTarget(job)}.${effortNote(newEffort, warning)}`,
+          },
+        ],
         details: {
           jobId: params.jobId,
           agent: job.agent,
@@ -794,7 +815,8 @@ export function createSendTool(deps: { registry: JobRegistry }): ToolDefinition<
 
 export function createResumeTool(deps: {
   registry: JobRegistry;
-}): ToolDefinition<typeof ResumeParams, ResumeToolDetails> {
+  settings: SubagentSettings;
+}): ToolDefinition<ReturnType<typeof resumeParams>, ResumeToolDetails> {
   return {
     name: "subagent_resume",
     label: "Subagent Resume",
@@ -803,14 +825,15 @@ export function createResumeTool(deps: {
     promptGuidelines: [
       "Use subagent_resume when a finished subagent stopped short or got something wrong; it keeps the child's earlier context, so say only what is missing or wrong.",
     ],
-    parameters: ResumeParams,
+    parameters: resumeParams(deps.settings),
     async execute(_toolCallId, params, _signal, _onUpdate, _ctx) {
       if (!params.message.trim()) throw new Error("Subagent message cannot be empty.");
       const job = deps.registry.get(params.jobId);
       if (!job) throw new Error(`Unknown subagent job ID: ${params.jobId}`);
-      deps.registry.resume(params.jobId, params.message);
+      const { newEffort, warning } = chooseEffort(job, params.thinkingLevel);
+      deps.registry.resume(params.jobId, params.message, newEffort);
       return {
-        content: [{ type: "text", text: `Resumed subagent ${jobTarget(job)}.` }],
+        content: [{ type: "text", text: `Resumed subagent ${jobTarget(job)}.${effortNote(newEffort, warning)}` }],
         details: { jobId: params.jobId, agent: job.agent, label: jobLabel(job, Infinity), message: params.message },
       };
     },
@@ -950,6 +973,16 @@ function parseJobId(raw: string): number | undefined {
   return Number.isSafeInteger(jobId) && jobId >= 1 ? jobId : undefined;
 }
 
+function effortGuidance(settings: SubagentSettings, profile: string): string {
+  const levels = getSubagentProfile(settings, profile).adaptiveEffort;
+  if (levels) {
+    return ` This profile lets you set thinkingLevel (${levels.join(", ")}) when you launch, message, or resume a subagent.`;
+  }
+  return Object.values(settings.profiles).some(({ adaptiveEffort }) => adaptiveEffort)
+    ? " This profile uses fixed effort, so leave thinkingLevel out."
+    : "";
+}
+
 export function registerStatusCommands(
   pi: ExtensionAPI,
   deps: { registry: JobRegistry; profiles?: ProfileCommandDeps },
@@ -990,7 +1023,7 @@ export function registerStatusCommands(
       content:
         name === OFF_PROFILE_NAME
           ? "The user turned subagents off. Do not launch subagents until the user turns them back on."
-          : `The user selected the subagent profile ${name}, which means they want you to use subagents. By default, delegate codebase searches, full test suites, long output, and self-contained edits, and run independent parts in parallel. Work directly only for quick lookups, single test files, and small edits, or when the user says otherwise.`,
+          : `The user selected the subagent profile ${name}, which means they want you to use subagents. By default, delegate codebase searches, full test suites, long output, and self-contained edits, and run independent parts in parallel. Work directly only for quick lookups, single test files, and small edits, or when the user says otherwise.${effortGuidance(profiles.settings, name)}`,
       display: true,
     });
   };

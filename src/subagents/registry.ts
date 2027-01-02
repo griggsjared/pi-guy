@@ -16,12 +16,12 @@ import type {
 
 export interface SubagentControl {
   cancel(reason: CancellationReason): void;
-  send(message: string, deliverAs: SubagentDelivery): Promise<void>;
+  send(message: string, deliverAs: SubagentDelivery, thinkingLevel?: string): Promise<void>;
   reply(questionId: string, answer: string): Promise<void>;
 }
 /** Restarts a finished job from its saved conversation, and deletes that conversation once the job is gone. */
 export interface SubagentResumer {
-  resume(message: string): void;
+  resume(message: string, thinkingLevel?: string): void;
   release(): void;
 }
 export interface PendingQuestion extends SubagentQuestion {
@@ -42,6 +42,8 @@ export interface Job {
   toolCalls: ToolCallInfo[];
   model?: string;
   thinkingLevel?: string;
+  /** Levels the main agent may choose for this job, including the agent's default; absent when effort is fixed. */
+  allowedEffort?: string[];
   profile?: string;
   fast?: boolean;
   cancellationReason?: CancellationReason;
@@ -62,7 +64,7 @@ export interface JobRegistry {
     agent: string,
     task: string,
     title?: string,
-    metadata?: { model?: string; thinkingLevel?: string; profile?: string },
+    metadata?: { model?: string; thinkingLevel?: string; allowedEffort?: string[]; profile?: string },
   ): number;
   appendEvent(id: number, event: JobEventInput): boolean;
   recordStep(id: number, input: JobStepInput): boolean;
@@ -84,12 +86,12 @@ export interface JobRegistry {
   ): void;
   complete(id: number, result: SubagentResult): void;
   registerResumer(id: number, resumer: SubagentResumer): void;
-  resume(id: number, message: string): void;
+  resume(id: number, message: string, thinkingLevel?: string): void;
   reopen(id: number): void;
   releaseResumers(): void;
   registerControl(id: number, handle: SubagentControl): void;
   recordQuestion(id: number, question: SubagentQuestion): boolean;
-  send(id: number, message: string, deliverAs: SubagentDelivery): Promise<void>;
+  send(id: number, message: string, deliverAs: SubagentDelivery, thinkingLevel?: string): Promise<void>;
   reply(id: number, questionId: string, answer: string): Promise<void>;
   cancel(id: number, reason?: CancellationReason): boolean;
   cancelAll(reason?: CancellationReason): number;
@@ -133,7 +135,7 @@ export function createJobRegistry(options: { now?: () => number } = {}) {
     agent: string,
     task: string,
     title?: string,
-    metadata?: { model?: string; thinkingLevel?: string; profile?: string },
+    metadata?: { model?: string; thinkingLevel?: string; allowedEffort?: string[]; profile?: string },
   ): number => {
     const id = nextId++;
     jobs.set(id, {
@@ -147,6 +149,7 @@ export function createJobRegistry(options: { now?: () => number } = {}) {
       toolCalls: [],
       model: metadata?.model,
       thinkingLevel: metadata?.thinkingLevel,
+      allowedEffort: metadata?.allowedEffort,
       profile: metadata?.profile,
       pendingQuestions: [],
       steps: [],
@@ -272,9 +275,15 @@ export function createJobRegistry(options: { now?: () => number } = {}) {
     if (!handle) throw new Error(`Subagent #${id} has not started yet.`);
     return { job, handle };
   };
-  const send = async (id: number, message: string, deliverAs: SubagentDelivery): Promise<void> => {
+  const send = async (
+    id: number,
+    message: string,
+    deliverAs: SubagentDelivery,
+    thinkingLevel?: string,
+  ): Promise<void> => {
     const { handle } = runningControl(id);
-    await handle.send(message, deliverAs);
+    await handle.send(message, deliverAs, thinkingLevel);
+    updateLive(id, { thinkingLevel });
   };
   const reply = async (id: number, questionId: string, answer: string): Promise<void> => {
     const { job, handle } = runningControl(id);
@@ -346,13 +355,13 @@ export function createJobRegistry(options: { now?: () => number } = {}) {
     }
     resumers.set(id, resumer);
   };
-  const resume = (id: number, message: string): void => {
+  const resume = (id: number, message: string, thinkingLevel?: string): void => {
     const job = jobs.get(id);
     if (!job) throw new Error(`Unknown subagent job ID: ${id}`);
     if (job.status === "running") throw new Error(`Subagent #${id} is still running; use subagent_send instead.`);
     const resumer = resumers.get(id);
     if (!resumer) throw new Error(`Subagent #${id} has no saved conversation to resume.`);
-    resumer.resume(message);
+    resumer.resume(message, thinkingLevel);
   };
   const reopen = (id: number): void => {
     const job = jobs.get(id);

@@ -7,7 +7,7 @@ import { Check } from "typebox/value";
 import { parseSubagentSettings, SESSION_PROFILE_NAME } from "../../src/subagents/agents.ts";
 import type { AgentConfig } from "../../src/subagents/agents.ts";
 import { EMPTY_USAGE, PROFILE_ENTRY_TYPE } from "../../src/subagents/constants.ts";
-import { chooseProfile, confirmSubagentProfile } from "../../src/subagents/profile-ui.ts";
+import { confirmSubagentProfile } from "../../src/subagents/profile-ui.ts";
 import { createJobRegistry } from "../../src/subagents/registry.ts";
 import {
   createCancelTool,
@@ -19,7 +19,7 @@ import {
 import { formatLocalTime } from "../../src/subagents/tail.ts";
 import { captureCommands } from "../helpers/pi.ts";
 import { fakeTheme, taggedTheme as createTaggedTheme } from "../helpers/theme.ts";
-import { flush, waitFor } from "../helpers/wait.ts";
+import { waitFor } from "../helpers/wait.ts";
 import { responseEvent } from "./fake-child.ts";
 import { AGENT, makeTool, cleanupChildren, customProfilePicker, renderAtWidth, renderText } from "./helpers.ts";
 
@@ -552,7 +552,7 @@ test("status, cancel, and send tools render job-aware output", async () => {
   );
   assert.equal(renderTrimmed(damagedStatus), "kept");
 
-  const sendTool = createSendTool({ registry });
+  const sendTool = createSendTool({ registry, settings: parseSubagentSettings({}) });
   const sendArgs = { jobId, message: "Check the failure path", deliverAs: "steer" as const };
   const sendCall = renderText(sendTool.renderCall!(sendArgs, theme, {} as never))
     .split("\n")
@@ -781,7 +781,10 @@ test("subagent status preview drops only duplicated identity and question IDs", 
 
 test("targeted tool calls show a placeholder while the job ID is still streaming", () => {
   const registry = createJobRegistry();
-  for (const tool of [createSendTool({ registry }), createReplyTool({ registry })]) {
+  for (const tool of [
+    createSendTool({ registry, settings: parseSubagentSettings({}) }),
+    createReplyTool({ registry }),
+  ]) {
     const call = renderText(tool.renderCall!({} as never, fakeTheme() as never, {} as never));
     assert.match(call, /#…/);
     assert.doesNotMatch(call, /undefined/);
@@ -792,7 +795,7 @@ test("send and reply receipts keep identity only for fallback cases", async () =
   const registry = createJobRegistry();
   const sendId = registry.add("scout", "hidden send task", "Send title");
   registry.registerControl(sendId, { cancel: () => {}, send: async () => {}, reply: async () => {} });
-  const sendTool = createSendTool({ registry });
+  const sendTool = createSendTool({ registry, settings: parseSubagentSettings({}) });
   for (const deliverAs of ["steer", "followUp"] as const) {
     const args = { jobId: sendId, message: `${deliverAs} message`, deliverAs };
     const call = renderText(sendTool.renderCall!(args, fakeTheme() as never, {} as never));
@@ -1201,6 +1204,30 @@ test("/subagent-profile, its ctrl+shift+l shortcut, and the footer picker reques
   );
 });
 
+test("switching profiles tells the agent which effort levels it may choose", async () => {
+  const settings = parseSubagentSettings({ profiles: { flexible: { adaptiveEffort: ["low", "high"] }, fixed: {} } });
+  const notes: string[] = [];
+  const { commands, registerCommand } = captureCommands();
+  registerStatusCommands(
+    {
+      events: { on: () => {} },
+      appendEntry: () => {},
+      sendMessage: (message: { content: string }) => notes.push(message.content),
+      registerCommand,
+      registerShortcut: () => {},
+    } as unknown as ExtensionAPI,
+    {
+      registry: createJobRegistry(),
+      profiles: { settings, discover: async () => [], getActiveProfile: () => undefined, setActiveProfile: () => {} },
+    },
+  );
+  const ctx = { mode: "tui", hasUI: false } as unknown as ExtensionCommandContext;
+  await commands.get("subagent-profile")!.handler("flexible", ctx);
+  await commands.get("subagent-profile")!.handler("fixed", ctx);
+  assert.match(notes[0]!, /set thinkingLevel \(low, high\)/);
+  assert.match(notes[1]!, /fixed effort, so leave thinkingLevel out/);
+});
+
 test("subagent-profile picker shows one usage line per distinct provider, requested once", async () => {
   const settings = parseSubagentSettings({
     profiles: {
@@ -1209,9 +1236,7 @@ test("subagent-profile picker shows one usage line per distinct provider, reques
         agents: { worker: { model: "openai-codex/b" }, helper: { model: "untracked/c" } },
       },
       other: { defaults: { model: "openai-codex/x" }, agents: {} },
-      flexible: {
-        adaptiveModels: { "openai-codex/x": ["low", "high"], "google/y": ["medium"], "google/z": ["off", "low"] },
-      },
+      flexible: { adaptiveEffort: ["low", "high"] },
     },
   });
   const agents = [AGENT, { ...AGENT, name: "worker" }, { ...AGENT, name: "helper" }, { ...AGENT, name: "extra" }];
@@ -1271,14 +1296,9 @@ test("subagent-profile picker shows one usage line per distinct provider, reques
           assert.deepEqual(requests, ["anthropic", "openai-codex", "untracked"]);
           component.handleInput!("\u001b[B");
           const preview = renderText(component);
-          assert.match(preview, /→ flexible \(adaptive\)/);
-          assert.match(preview, /openai-codex\/x +low, high/);
-          assert.match(preview, /google\/y +medium/);
-          assert.match(preview, /google\/z +off, low/);
-          assert.doesNotMatch(preview, /scout|worker|helper|extra/);
+          assert.match(preview, /→ flexible \(adaptive effort\)/);
+          assert.match(preview, /Adaptive effort: low, high/);
           assert.ok(component.render(20).every((line) => visibleWidth(line) <= 20));
-          assert.deepEqual(usageLines(component), ["openai-codex  b:$4.20", "google        …"]);
-          assert.deepEqual(requests, ["anthropic", "openai-codex", "untracked", "google"]);
           component.handleInput!("\u001b");
         },
         () => {
@@ -1287,75 +1307,6 @@ test("subagent-profile picker shows one usage line per distinct provider, reques
       ),
     },
   } as unknown as ExtensionCommandContext);
-});
-
-test("subagent-profile picker pages through all adaptive models and provider usage", async () => {
-  const providers = Array.from({ length: 24 }, (_, index) => `p${index}`);
-  const adaptiveModels = Object.fromEntries(providers.map((provider) => [`${provider}/model`, ["low", "high"]]));
-  const terminal = { columns: 80, rows: 24 };
-  const ready = Promise.withResolvers<Component>();
-  const ctx = {
-    ui: {
-      custom: (factory: Parameters<ExtensionContext["ui"]["custom"]>[0]) =>
-        new Promise((done) => {
-          const tui = { terminal, requestRender: () => {} };
-          ready.resolve(factory(tui as never, fakeTheme() as never, {} as never, done));
-        }),
-    },
-  } as unknown as ExtensionContext;
-  const pending = chooseProfile(
-    {} as ExtensionAPI,
-    {
-      settings: parseSubagentSettings({ profiles: { first: { adaptiveModels }, second: { adaptiveModels } } }),
-      discover: async () => [],
-      getActiveProfile: () => "first",
-      setActiveProfile: () => assert.fail("previewing must not switch profiles"),
-      requestUsage: async (provider) => `usage-${provider}`,
-    },
-    ctx,
-  );
-  const picker = await ready.promise;
-  await flush();
-  const render = () => {
-    const lines = picker.render(terminal.columns);
-    assert.ok(lines.length <= terminal.rows);
-    assert.ok(lines.every((line) => visibleWidth(line) <= terminal.columns));
-    return lines.join("\n");
-  };
-  const first = render();
-  assert.match(first, /PgUp\/PgDn/);
-  assert.match(first, /p0\/model +low, high/);
-  picker.handleInput!("\u001b[6~");
-  assert.notEqual(render(), first);
-  picker.handleInput!("\u001b[5~");
-  assert.equal(render(), first);
-
-  const pages = [first];
-  while (pages.length <= providers.length * 2) {
-    picker.handleInput!("\u001b[6~");
-    const page = render();
-    if (page === pages.at(-1)) break;
-    assert.match(page, /→ first \(adaptive\)/);
-    pages.push(page);
-  }
-  const preview = pages.join("\n");
-  for (const provider of providers) {
-    assert.match(preview, new RegExp(`^${provider}/model +low, high$`, "m"));
-    assert.match(preview, new RegExp(`^${provider} +usage-${provider}$`, "m"));
-  }
-  terminal.rows = 6;
-  terminal.columns = 32;
-  const compact = render();
-  assert.match(compact, /PgUp\/PgDn/);
-  picker.handleInput!("\u001b[6~");
-  assert.notEqual(render(), compact);
-  terminal.rows = 24;
-  terminal.columns = 80;
-  assert.match(render(), /usage-p23/);
-  picker.handleInput!("\u001b[B");
-  assert.match(render(), /Adaptive profile: second[\s\S]*p0\/model/);
-  picker.handleInput!("\u001b");
-  assert.equal(await pending, undefined);
 });
 
 test("profile confirmation gates the first launch and persists the choice", async () => {
@@ -1747,7 +1698,7 @@ test("a steering command is correlated and delivered to a running child", async 
   assert.ok(initial);
   child.stdout.emit("data", Buffer.from(responseEvent(initial)));
 
-  const sendTool = createSendTool({ registry });
+  const sendTool = createSendTool({ registry, settings: parseSubagentSettings({}) });
   const pending = sendTool.execute(
     "call2",
     { jobId: 1, message: "Check the error path", deliverAs: "steer" },
@@ -1843,7 +1794,7 @@ test("reply renders a compact call and result", async () => {
 test("subagent messaging tools reject queued, stale, and empty inputs", async () => {
   const registry = createJobRegistry();
   const id = registry.add("scout", "task");
-  const sendTool = createSendTool({ registry });
+  const sendTool = createSendTool({ registry, settings: parseSubagentSettings({}) });
   const replyTool = createReplyTool({ registry });
 
   await assert.rejects(

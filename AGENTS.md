@@ -50,7 +50,7 @@ To add a feature, create its folder, add its factory to `factories` in `src/inde
 
 ## Tools, commands, and outside calls
 
-- Tools define their TypeBox schema as a module-level constant, throw on failure, and render safely when details are missing or the result is partial.
+- Tools define their TypeBox schema as a module-level constant, or as a module-level function when it depends on settings, throw on failure, and render safely when details are missing or the result is partial.
 - Commands report errors with `ctx.ui.notify(…, "error")`.
 - Run programs with `pi.exec`. Use `node:child_process` only when `pi.exec` lacks something the call needs, such as streaming output, per-process environment variables, or an output cap, and say which in a comment.
 - Pass the abort signal to every network call and process, and give network calls a timeout.

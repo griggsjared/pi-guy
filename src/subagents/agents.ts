@@ -1,6 +1,7 @@
 import { readFile, readdir } from "node:fs/promises";
 import { join, parse } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
 import { loadSettingsSection } from "../lib/settings.ts";
 
 export const SESSION_PROFILE_NAME = "session";
@@ -17,7 +18,8 @@ export interface AgentSettings {
 }
 
 export interface SubagentProfile {
-  adaptiveModels?: Record<string, string[]>;
+  /** Levels the main agent may choose instead of an agent's default; absent when effort is fixed. */
+  adaptiveEffort?: string[];
   defaults: AgentSettings;
   agents: Record<string, AgentSettings>;
 }
@@ -110,25 +112,16 @@ function parseProfile(profileName: string, value: unknown): SubagentProfile | un
   const config = value as Record<string, unknown>;
   if (config.enabled === false) return undefined;
   const profile: SubagentProfile = { defaults: parseAgentSettings(config.defaults), agents: {} };
-  if (Object.hasOwn(config, "adaptiveModels")) {
-    const models = config.adaptiveModels;
-    const error = `Invalid adaptiveModels in profile "${profileName}": map provider/model IDs to thinking levels.`;
-    if (!models || typeof models !== "object" || Array.isArray(models) || !Object.keys(models).length) {
-      throw new Error(error);
+  const effort = config.adaptiveEffort;
+  if (effort === true) {
+    profile.adaptiveEffort = [...THINKING_LEVELS].filter((level) => level !== "max");
+  } else if (effort !== undefined && effort !== false) {
+    if (!Array.isArray(effort) || effort.length === 0 || !effort.every(validThinkingLevel)) {
+      throw new Error(
+        `Invalid adaptiveEffort in profile "${profileName}": use true, false, or a list of ${[...THINKING_LEVELS].join(", ")}.`,
+      );
     }
-    profile.adaptiveModels = {};
-    for (const [model, levels] of Object.entries(models)) {
-      if (
-        !validModel(model) ||
-        !/^[^/]+\/.+$/.test(model) ||
-        !Array.isArray(levels) ||
-        levels.length === 0 ||
-        !levels.every(validThinkingLevel)
-      ) {
-        throw new Error(`${error} Invalid entry: "${model}".`);
-      }
-      profile.adaptiveModels[model] = [...new Set(levels)];
-    }
+    profile.adaptiveEffort = [...new Set(effort)];
   }
   if (config.agents && typeof config.agents === "object" && !Array.isArray(config.agents)) {
     for (const [name, settings] of Object.entries(config.agents)) {
@@ -170,7 +163,7 @@ export async function loadSubagentSettings(path?: string): Promise<SubagentSetti
   return parseSubagentSettings(await loadSettingsSection("subagents", path));
 }
 
-function getSubagentProfile(settings: SubagentSettings, profileName?: string): SubagentProfile {
+export function getSubagentProfile(settings: SubagentSettings, profileName?: string): SubagentProfile {
   if (profileName !== undefined)
     return Object.hasOwn(settings.profiles, profileName) ? settings.profiles[profileName]! : EMPTY_PROFILE;
   const names = Object.keys(settings.profiles);
@@ -198,6 +191,37 @@ export function resolveAgentSettings(
     thinkingLevel: local.thinkingLevel ?? agent.thinkingLevel ?? profile.defaults.thinkingLevel,
     fast: local.fast ?? profile.defaults.fast ?? false,
     inactivityTimeoutMs: local.inactivityTimeoutMs ?? agent.inactivityTimeoutMs ?? profile.defaults.inactivityTimeoutMs,
+  };
+}
+
+/** The effort field of a tool schema; empty when every profile uses fixed effort. */
+export function effortParams(settings: SubagentSettings, purpose: string) {
+  const allowed = Object.entries(settings.profiles).flatMap(([name, { adaptiveEffort }]) =>
+    adaptiveEffort ? [`${name}: ${adaptiveEffort.join(", ")}`] : [],
+  );
+  const params = {
+    thinkingLevel: Type.Optional(
+      Type.String({
+        description: `${purpose} Allowed by profile: ${allowed.join("; ")}. Other profiles use fixed effort. Levels the agent's model does not support are not available.`,
+      }),
+    ),
+  };
+  return allowed.length > 0 ? params : ({} as typeof params);
+}
+
+/** Returns the requested effort if the job allows it. Otherwise returns a warning, and the job keeps its current effort. */
+export function chooseEffort(
+  job: { agent: string; profile?: string; model?: string; thinkingLevel?: string; allowedEffort?: string[] },
+  requested: string | undefined,
+): { newEffort?: string; warning?: string } {
+  if (requested === undefined || requested === job.thinkingLevel) return {};
+  if (job.allowedEffort?.includes(requested)) return { newEffort: requested };
+  const profileLabel = job.profile ? `profile "${job.profile}"` : "this session";
+  const reason = job.allowedEffort
+    ? `${profileLabel} with model ${job.model ?? "unknown"} does not allow effort "${requested}" (allowed: ${job.allowedEffort.join(", ")})`
+    : `${profileLabel} uses fixed effort`;
+  return {
+    warning: `Warning: ${reason}, so ${job.agent} runs at ${job.thinkingLevel ?? "the model's default effort"}.`,
   };
 }
 

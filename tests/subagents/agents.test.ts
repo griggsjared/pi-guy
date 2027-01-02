@@ -290,17 +290,14 @@ test("the session profile ignores agent models but retains thinking and inactivi
   assert.equal(withoutThinking.thinkingLevel, undefined);
 });
 
-test("adaptive profiles reject malformed allowlists instead of falling back to fixed settings", () => {
-  for (const adaptiveModels of [
-    null,
-    {},
-    ["p/model"],
-    { model: ["low"] },
-    { "p/model": "low" },
-    { "p/model": [] },
-    { "p/model": ["low", "unknown"] },
-  ]) {
-    assert.throws(() => parseSubagentSettings({ profiles: { budget: { adaptiveModels } } }), /profile "budget"/);
+test("adaptive effort accepts a list, treats true as every level except max, and rejects anything else", () => {
+  const parse = (adaptiveEffort: unknown) =>
+    parseSubagentSettings({ profiles: { budget: { adaptiveEffort } } }).profiles.budget!.adaptiveEffort;
+  assert.deepEqual(parse(["low", "max", "low"]), ["low", "max"]);
+  assert.deepEqual(parse(true), ["off", "minimal", "low", "medium", "high", "xhigh"]);
+  assert.equal(parse(false), undefined);
+  for (const invalid of ["low", [], ["low", "unknown"]]) {
+    assert.throws(() => parse(invalid), /Invalid adaptiveEffort in profile "budget"/);
   }
 });
 

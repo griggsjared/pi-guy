@@ -208,61 +208,6 @@ test("parent questions are forwarded and receive the matching reply", async () =
   await launched.result;
 });
 
-test("adaptive children receive no work if the model or effort differs from the request", async () => {
-  for (const [id, thinkingLevel] of [
-    ["other", "high"],
-    ["exact", "medium"],
-  ]) {
-    const child = new FakeChild();
-    const run = await runSubagent(agent, "private task", "/tmp", "p/exact", {
-      spawnFn: fakeSpawn(child),
-      verifyModelAndEffort: true,
-      thinkingLevel: "high",
-    });
-    const check = child.stdin.commands()[0]!;
-    assert.equal(check.type, "get_state");
-    await assert.rejects(run.send("follow-up", "followUp"), /not ready/);
-    const data = { model: { provider: "p", id }, thinkingLevel };
-    const response = { type: "response", id: check.id, command: check.type, success: true, data };
-    child.stdout.emit("data", Buffer.from(jsonEvent(response)));
-    assert.equal(child.stdin.ended, true);
-    assert.deepEqual(child.stdin.commands(), [check]);
-    child.finish(0);
-    const result = await run.result;
-    assert.equal(result.exitCode, 1);
-    assert.ok(result.error.includes(`requested p/exact:high, got p/${id}:${thinkingLevel}`));
-  }
-});
-
-test("an adaptive child that exits before confirming its settings fails even on a clean exit", async () => {
-  const child = new FakeChild();
-  const run = await runSubagent(agent, "task", "/tmp", "p/exact", {
-    spawnFn: fakeSpawn(child),
-    verifyModelAndEffort: true,
-    thinkingLevel: "high",
-  });
-  child.finish(0);
-  const result = await run.result;
-  assert.equal(result.exitCode, 1);
-  assert.match(result.error, /exited before confirming/);
-});
-
-test("an adaptive child that never confirms its settings cannot start work", async (t) => {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
-  const child = new FakeChild();
-  const run = await runSubagent(agent, "task", "/tmp", "p/exact", {
-    spawnFn: fakeSpawn(child),
-    verifyModelAndEffort: true,
-    thinkingLevel: "high",
-  });
-  t.mock.timers.tick(30_000);
-  assert.equal(child.stdin.ended, true);
-  child.finish(0);
-  const result = await run.result;
-  assert.equal(result.exitCode, 1);
-  assert.match(result.error, /timed out/);
-});
-
 test("a rejected initial prompt fails the transport", async () => {
   const child = new FakeChild();
   const { result } = await runSubagent(agent, "t", "/tmp", "m", {

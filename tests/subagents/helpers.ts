@@ -86,6 +86,7 @@ export function makeTool({
     tools: [],
     executeTool: async () => assert.fail("unexpected nested tool call"),
     model: { provider: "p", id: "m" },
+    modelRegistry: { find: () => ({ reasoning: true }) },
     thinkingLevel: undefined,
     hasUI: false,
     isIdle: () => true,

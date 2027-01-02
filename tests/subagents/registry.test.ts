@@ -436,8 +436,8 @@ test("messages are delivered and replies resolve the matching pending question",
   registry.registerControl(
     id,
     control({
-      send: async (...args) => {
-        sends.push(args);
+      send: async (message, deliverAs) => {
+        sends.push([message, deliverAs]);
       },
       reply: async (...args) => {
         replies.push(args);

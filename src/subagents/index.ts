@@ -149,9 +149,9 @@ export default async function (pi: ExtensionAPI) {
   );
   pi.registerTool(createStatusTool({ registry }));
   pi.registerTool(createCancelTool({ registry }));
-  pi.registerTool(createSendTool({ registry }));
+  pi.registerTool(createSendTool({ registry, settings }));
   pi.registerTool(createReplyTool({ registry }));
-  pi.registerTool(createResumeTool({ registry }));
+  pi.registerTool(createResumeTool({ registry, settings }));
   registerStatusCommands(pi, {
     registry,
     profiles: profileDeps,

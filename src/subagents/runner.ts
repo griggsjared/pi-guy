@@ -27,8 +27,6 @@ const MAX_CHILD_ERROR = 1024 * 1024; // keep only the tail of child stderr
 const MAX_FALLBACK_SNIPPET_CHARS = 2000; // failed runs report this much raw stdout
 const DEFAULT_INACTIVITY_TIMEOUT_MS = 5 * 60_000;
 const STREAM_INTERVAL_MS = 2000; // throttle live progress updates to the model
-const MODEL_CHECK_ID = "subagent-model-check";
-const MODEL_CHECK_TIMEOUT_MS = 30_000;
 const SHUTDOWN_GRACE_MS = 10_000;
 const DEFAULT_KILL_DELAY_MS = 5_000;
 const CHILD_HEAP_OPTION = "--max-old-space-size=8192";
@@ -88,7 +86,6 @@ export interface RunSubagentOptions {
   onQuestion?: (question: SubagentQuestion) => void;
   inactivityTimeoutMs?: number;
   thinkingLevel?: string;
-  verifyModelAndEffort?: boolean;
   title?: string;
   bridgeExtensionPath?: string;
   extensionPaths?: readonly string[];
@@ -107,7 +104,8 @@ export interface SubagentRun {
   proc: ChildProcess;
   result: Promise<SubagentResult>;
   cancel(reason: CancellationReason): void;
-  send(message: string, deliverAs: SubagentDelivery): Promise<void>;
+  /** `thinkingLevel` takes effect from the child's next turn. */
+  send(message: string, deliverAs: SubagentDelivery, thinkingLevel?: string): Promise<void>;
   reply(questionId: string, answer: string): Promise<void>;
 }
 
@@ -196,7 +194,7 @@ export async function runSubagent(
   // Write callbacks report each failure; without a listener, a write to a closed pipe (EPIPE) would crash pi.
   stdin.on("error", () => {});
   let cancelJob: (reason: CancellationReason) => void = () => {};
-  let sendMessage: (message: string, deliverAs: SubagentDelivery) => Promise<void> = async () => {
+  let sendMessage: SubagentRun["send"] = async () => {
     throw new Error("Subagent transport is not ready");
   };
   let replyToQuestion: (questionId: string, answer: string) => Promise<void> = async () => {
@@ -204,7 +202,7 @@ export async function runSubagent(
   };
   const result = new Promise<SubagentResult>((resolve) => {
     interface PendingCommand {
-      command: "prompt";
+      command: "prompt" | "set_thinking_level";
       continuation: boolean;
       resolve: () => void;
       reject: (error: Error) => void;
@@ -217,6 +215,7 @@ export async function runSubagent(
     const stderrDecoder = new StringDecoder("utf8");
     let lastStreamAt = 0;
     const state = createStreamState(model ?? "");
+    let thinkingLevel = options.thinkingLevel;
     const commands = new Map<string, PendingCommand>();
     const questions = new Map<string, SubagentQuestion>();
     const answeringQuestions = new Set<string>();
@@ -230,7 +229,6 @@ export async function runSubagent(
     let transportError: string | undefined;
     let completionWatchdogFired = false;
     let shutdownTimer: ReturnType<typeof setTimeout> | undefined;
-    let modelCheckTimer: ReturnType<typeof setTimeout> | undefined;
     const inactivityTimeoutMs =
       options.inactivityTimeoutMs ?? agent.inactivityTimeoutMs ?? DEFAULT_INACTIVITY_TIMEOUT_MS;
     let inactivityTimer: ReturnType<typeof setTimeout> | undefined;
@@ -307,15 +305,10 @@ export async function runSubagent(
       for (const command of commands.values()) command.reject(error);
       commands.clear();
     };
-    const clearModelCheck = () => {
-      clearTimeout(modelCheckTimer);
-      modelCheckTimer = undefined;
-    };
     const endInput = () => {
       if (inputEnded) return;
       inputEnded = true;
       accepting = false;
-      clearModelCheck();
       clearInactivity();
       try {
         stdin.end();
@@ -344,25 +337,21 @@ export async function runSubagent(
       });
     };
     const sendCommand = (
-      message: string,
+      payload: { type: PendingCommand["command"] } & Record<string, unknown>,
       continuation: boolean,
-      streamingBehavior?: SubagentDelivery,
     ): Promise<void> => {
       if (!accepting || settled || cancelled) {
         return Promise.reject(new Error("Subagent is no longer accepting messages"));
       }
       const id = `subagent-${nextCommandId++}`;
       return new Promise<void>((resolveCommand, rejectCommand) => {
-        commands.set(id, { command: "prompt", continuation, resolve: resolveCommand, reject: rejectCommand });
+        commands.set(id, { command: payload.type, continuation, resolve: resolveCommand, reject: rejectCommand });
         try {
-          stdin.write(
-            `${JSON.stringify({ id, type: "prompt", message, ...(streamingBehavior ? { streamingBehavior } : {}) })}\n`,
-            (error) => {
-              if (!error || !commands.delete(id)) return;
-              rejectCommand(error);
-              finishSettling();
-            },
-          );
+          stdin.write(`${JSON.stringify({ id, ...payload })}\n`, (error) => {
+            if (!error || !commands.delete(id)) return;
+            rejectCommand(error);
+            finishSettling();
+          });
         } catch (err) {
           commands.delete(id);
           rejectCommand(err instanceof Error ? err : new Error(String(err)));
@@ -403,38 +392,12 @@ export async function runSubagent(
         usage: { ...state.usage },
         toolCalls: [...state.toolCalls],
         model: state.model,
-        thinkingLevel: options.thinkingLevel,
+        thinkingLevel,
       });
     };
 
-    const startPrompt = () => {
-      sendMessage = (message, deliverAs) => sendCommand(message, true, deliverAs);
-      void sendCommand(initialPrompt, false).catch((err) => {
-        if (cancelled || settled) return;
-        transportError = `Initial RPC prompt failed: ${String(err)}`;
-        endInput();
-      });
-    };
-    const failModelCheck = (reason: string) => {
-      if (!modelCheckTimer) return;
-      transportError = `Cannot verify adaptive model: ${reason}`;
-      endInput();
-    };
     const handleResponse = (event: Record<string, unknown>): boolean => {
       if (event.type !== "response" || typeof event.id !== "string") return false;
-      if (modelCheckTimer && event.id === MODEL_CHECK_ID) {
-        const data = event.data as { model?: { provider: string; id: string }; thinkingLevel?: string } | undefined;
-        const actual = data?.model?.provider && data.model.id ? formatModel(data.model) : undefined;
-        if (event.success !== true || event.command !== "get_state" || !actual || !data?.thinkingLevel) {
-          failModelCheck(typeof event.error === "string" ? event.error : "missing child model or thinking level");
-        } else if (actual !== model || data.thinkingLevel !== options.thinkingLevel) {
-          failModelCheck(`requested ${model}:${options.thinkingLevel}, got ${actual}:${data.thinkingLevel}`);
-        } else {
-          clearModelCheck();
-          startPrompt();
-        }
-        return true;
-      }
       const command = commands.get(event.id);
       if (!command) return true;
       commands.delete(event.id);
@@ -449,7 +412,7 @@ export async function runSubagent(
     };
     const handleLine = (line: string) => {
       const event = parseJsonLine(line);
-      if ((event && handleResponse(event)) || modelCheckTimer) return;
+      if (event && handleResponse(event)) return;
 
       if (!settled && accepting) {
         const question = parseParentQuestion(event);
@@ -503,11 +466,9 @@ export async function runSubagent(
 
     const finalize = (code: number | null, signal: NodeJS.Signals | null, processError = false) => {
       if (settled) return;
-      // A final unterminated line may contain output, but must never start a prompt on a closed pipe.
-      if (modelCheckTimer) {
-        transportError = "Child exited before confirming the adaptive model and thinking level";
-        clearModelCheck();
-      } else if (pending.trim()) handleLine(pending);
+      // Flush any final line that arrived without a trailing newline before
+      // closing the transport state.
+      if (pending.trim()) handleLine(pending);
       settled = true;
       accepting = false;
       removeAbortListener();
@@ -522,7 +483,7 @@ export async function runSubagent(
         usage: { ...state.usage },
         toolCalls: [...state.toolCalls],
         model: state.model,
-        thinkingLevel: options.thinkingLevel,
+        thinkingLevel,
       });
       const failedTransport = processError || transportError !== undefined;
       const appendStderr = (message: string) => {
@@ -569,15 +530,17 @@ export async function runSubagent(
         usage: { ...state.usage },
         toolCalls: state.toolCalls,
         model: state.model,
-        thinkingLevel: options.thinkingLevel,
+        thinkingLevel,
       });
     };
 
     proc.stdout?.on("data", (data) => {
       if (data.length > 0) recordActivity();
-      // Only the close-time fallback is capped. Keep get_state (including provider headers) out of diagnostics.
+      // The capped stdout buffer is only a parse fallback for close; live
+      // state (final text, tool calls, usage) is parsed incrementally from
+      // complete JSONL lines, so the cap never affects it.
       const text = stdoutDecoder.write(data);
-      if (!options.verifyModelAndEffort || (!modelCheckTimer && accepting)) stdout += text;
+      stdout += text;
       if (stdout.length > MAX_CHILD_OUTPUT) {
         // Slice to the last line boundary before the cap so the tail never
         // starts mid-line (a cut JSONL event would fail to parse).
@@ -607,12 +570,22 @@ export async function runSubagent(
       if (settled || cancelled) return;
       cancelled = true;
       accepting = false;
-      clearModelCheck();
       clearInactivity();
       cancellationReason = reason;
       rejectCommands(new Error(`Subagent cancelled (${reason})`));
       questions.clear();
       killProcess(proc, options.killDelayMs);
+    };
+    sendMessage = async (message, deliverAs, level) => {
+      const prompt = () => sendCommand({ type: "prompt", message, streamingBehavior: deliverAs }, true);
+      if (level === undefined) return prompt();
+      // Waiting for the first response would let a settling child close its input before the message is sent.
+      await Promise.all([
+        sendCommand({ type: "set_thinking_level", level }, false).then(() => {
+          thinkingLevel = level;
+        }),
+        prompt(),
+      ]);
     };
     replyToQuestion = async (questionId, answer) => {
       if (!questions.has(questionId)) throw new Error(`Unknown or answered subagent question: ${questionId}`);
@@ -645,13 +618,11 @@ export async function runSubagent(
     proc.on("close", (code, signal) => finalize(code, signal));
     proc.on("error", () => finalize(null, null, true));
 
-    if (cancelled) return;
-    if (options.verifyModelAndEffort) {
-      modelCheckTimer = setTimeout(() => failModelCheck("get_state timed out"), MODEL_CHECK_TIMEOUT_MS);
-      void writePayload({ id: MODEL_CHECK_ID, type: "get_state" }).catch((err) => failModelCheck(String(err)));
-    } else {
-      startPrompt();
-    }
+    void sendCommand({ type: "prompt", message: initialPrompt }, false).catch((err) => {
+      if (cancelled || settled) return;
+      transportError = `Initial RPC prompt failed: ${String(err)}`;
+      endInput();
+    });
   });
 
   return { proc, result, cancel: cancelJob, send: sendMessage, reply: replyToQuestion };
