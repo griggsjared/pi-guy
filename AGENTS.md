@@ -1,6 +1,6 @@
 # pi-guy
 
-One Pi package with one extension. `package.json` points Pi at `src/index.ts`, which runs every factory listed in `factories`, in order. Handlers for the same event run in that order too.
+One Pi package with one extension. `package.json` points Pi at `src/index.ts`, which runs every factory listed in `factories`, in order. Handlers for the same event run in that order too. The package also ships the prompt commands in `resources/prompts/`.
 
 ## Layout
 

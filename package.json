@@ -6,7 +6,8 @@
   "description": "Opinionated Pi extensions",
   "keywords": ["pi-package"],
   "pi": {
-    "extensions": ["./src/index.ts"]
+    "extensions": ["./src/index.ts"],
+    "prompts": ["./resources/prompts/*.md"]
   },
   "scripts": {
     "test": "node --test --test-force-exit \"tests/**/*.test.ts\"",

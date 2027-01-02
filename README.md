@@ -77,6 +77,14 @@ Animated working text and a custom prompt indicator. Runs automatically while Pi
 /btw Why does this function need a lock?
 ```
 
+### Architect
+
+`/architect` has the main agent lead subagents through a plan or scope, making the design decisions and reviewing their work. It keeps its progress in the plan, so a new session can continue from it.
+
+```text
+/architect <plan or scope>
+```
+
 ### Local instructions
 
 Create `AGENTS.local.md` in the project or a parent directory. Pi Guy loads it at session start and includes it in the agent's instructions.
